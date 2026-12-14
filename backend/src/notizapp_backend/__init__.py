@@ -1,0 +1,1 @@
+"""Notizapp FastAPI backend."""
