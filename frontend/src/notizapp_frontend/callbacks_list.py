@@ -6,7 +6,7 @@ imports ``notizapp_backend`` (ADR-0003); all user-facing strings are German and 
 the existing frontend constants.
 """
 
-from typing import Any
+from typing import Any, Final
 
 from dash import ALL, Dash, Input, Output, State, ctx, no_update
 from dash.development.base_component import Component
@@ -27,6 +27,9 @@ __all__ = [
     "toggle_card_item_action",
 ]
 
+#: German fallback shown when the backend raises an `ApiValidationError` without a message.
+_VALIDATION_ERROR_FALLBACK: Final[str] = "Ungültige Eingabe."
+
 
 def _serialize_note(note: NoteDTO) -> dict[str, Any]:
     """Serialize a `NoteDTO` into the JSON-compatible dict schema used by `dcc.Store`."""
@@ -45,6 +48,34 @@ def load_notes_data(client: NotizappClient) -> tuple[Any, str | None]:
     except BackendUnavailableError:
         return no_update, BACKEND_UNREACHABLE_TEXT
     return [_serialize_note(note) for note in notes], None
+
+
+def _resolve_load_error(
+    triggered_id: Any,
+    current_error: str | None,
+    new_error: str | None,
+) -> Any:
+    """Decide the `error-store` output after a note load attempt.
+
+    A successful reload triggered by `refresh-trigger` must not wipe a pending
+    `STALE_NOTE_ERROR` (the stale-note banner is shown while the list refreshes),
+    while `BACKEND_UNREACHABLE_TEXT` is cleared on recovery and every error is
+    cleared when the user clicks the retry button or on the initial load.
+    """
+    if new_error is not None:
+        return new_error
+    if triggered_id == "retry-load-btn":
+        return None
+    if triggered_id == "refresh-trigger" and current_error == STALE_NOTE_ERROR:
+        return no_update
+    return None
+
+
+def _resolve_banner_state(error_message: str | None) -> tuple[bool, str]:
+    """Map the `error-store` value to `(is_open, text)` for the error banner alert."""
+    if error_message:
+        return True, error_message
+    return False, ""
 
 
 def _find_checklist_item(
@@ -116,7 +147,7 @@ def toggle_card_item_action(
     except BackendUnavailableError:
         return no_update, BACKEND_UNREACHABLE_TEXT
     except ApiValidationError as exc:
-        return no_update, str(exc) or BACKEND_UNREACHABLE_TEXT
+        return no_update, str(exc) or _VALIDATION_ERROR_FALLBACK
     return refresh_count + 1, None
 
 
@@ -128,12 +159,15 @@ def register_list_callbacks(app: Dash, client: NotizappClient) -> None:
         Output("error-store", "data"),
         Input("refresh-trigger", "data"),
         Input("retry-load-btn", "n_clicks"),
+        State("error-store", "data"),
     )
     def _load_notes(
         _refresh_trigger: int | None,
         _retry_clicks: int | None,
-    ) -> tuple[Any, str | None]:
-        return load_notes_data(client)
+        current_error: str | None,
+    ) -> tuple[Any, Any]:
+        notes_data, new_error = load_notes_data(client)
+        return notes_data, _resolve_load_error(ctx.triggered_id, current_error, new_error)
 
     @app.callback(
         Output("notes-grid-container", "children"),
@@ -150,9 +184,7 @@ def register_list_callbacks(app: Dash, client: NotizappClient) -> None:
         Input("error-store", "data"),
     )
     def _render_error_banner(error_message: str | None) -> tuple[bool, str]:
-        if error_message:
-            return True, error_message
-        return False, ""
+        return _resolve_banner_state(error_message)
 
     @app.callback(
         Output("refresh-trigger", "data", allow_duplicate=True),

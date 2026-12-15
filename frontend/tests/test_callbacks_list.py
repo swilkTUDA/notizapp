@@ -6,6 +6,8 @@ from dash import Dash, no_update
 
 from notizapp_frontend.api_client import NotizappClient
 from notizapp_frontend.callbacks_list import (
+    _resolve_banner_state,
+    _resolve_load_error,
     _resolve_toggle_trigger,
     load_notes_data,
     register_list_callbacks,
@@ -186,6 +188,47 @@ def test_resolve_toggle_trigger_filters_invalid_and_multi_triggers() -> None:
     assert _resolve_toggle_trigger([{"value": None}], triggered_id) is None
 
 
+def test_toggle_card_item_action_validation_error_empty_message_uses_german_fallback() -> None:
+    client = _FakeClient(patch_error=ApiValidationError(""))
+    notes = [_checklist_note_dict()]
+
+    refresh, error = toggle_card_item_action(client, "note-1", "item-1", True, notes, 2)
+
+    assert refresh is no_update
+    assert error == "Ungültige Eingabe."
+    assert error != BACKEND_UNREACHABLE_TEXT
+
+
+def test_resolve_load_error_preserves_stale_note_error_across_refresh() -> None:
+    # A successful reload triggered by refresh-trigger must not wipe STALE_NOTE_ERROR.
+    assert _resolve_load_error("refresh-trigger", STALE_NOTE_ERROR, None) is no_update
+
+
+def test_resolve_load_error_clears_backend_unreachable_on_recovery() -> None:
+    # BACKEND_UNREACHABLE_TEXT is cleared once the backend answers successfully.
+    assert _resolve_load_error("refresh-trigger", BACKEND_UNREACHABLE_TEXT, None) is None
+    assert _resolve_load_error(None, None, None) is None
+
+
+def test_resolve_load_error_retry_button_clears_all_errors() -> None:
+    assert _resolve_load_error("retry-load-btn", STALE_NOTE_ERROR, None) is None
+    assert _resolve_load_error("retry-load-btn", BACKEND_UNREACHABLE_TEXT, None) is None
+
+
+def test_resolve_load_error_fresh_error_takes_precedence() -> None:
+    # A failed reload surfaces the new error even when a stale error was pending.
+    assert (
+        _resolve_load_error("refresh-trigger", STALE_NOTE_ERROR, BACKEND_UNREACHABLE_TEXT)
+        == BACKEND_UNREACHABLE_TEXT
+    )
+
+
+def test_resolve_banner_state_opens_and_closes() -> None:
+    assert _resolve_banner_state(STALE_NOTE_ERROR) == (True, STALE_NOTE_ERROR)
+    assert _resolve_banner_state(BACKEND_UNREACHABLE_TEXT) == (True, BACKEND_UNREACHABLE_TEXT)
+    assert _resolve_banner_state(None) == (False, "")
+
+
 def test_register_list_callbacks_registers_without_duplicate_conflicts() -> None:
     app = Dash(__name__)
     app.layout = build_layout()
@@ -213,6 +256,14 @@ def test_register_list_callbacks_registers_without_duplicate_conflicts() -> None
         for entry in app.callback_map.values()
     ]
     assert [("refresh-trigger", "data"), ("retry-load-btn", "n_clicks")] in loader_inputs
+
+    # The loader must also read the current error-store state so a pending
+    # STALE_NOTE_ERROR survives the refresh-trigger reload (issue #22 review).
+    loader_states = [
+        [(str(dep["id"]), str(dep["property"])) for dep in entry["state"]]
+        for entry in app.callback_map.values()
+    ]
+    assert [("error-store", "data")] in loader_states
     card_item_inputs = [
         inputs
         for inputs in loader_inputs
