@@ -1,0 +1,179 @@
+"""Unit tests for the note Pydantic v2 schemas and UTC normalization."""
+
+from datetime import UTC, datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.orm import Session
+
+from notizapp_backend.models.note import ChecklistItem, Note, NoteType
+from notizapp_backend.schemas.checklist import ChecklistItemInput
+from notizapp_backend.schemas.note import (
+    MAX_NOTE_TITLE_LENGTH,
+    NoteCreate,
+    NoteResponse,
+    NoteUpdate,
+)
+
+
+def test_note_create_text_valid_title_and_body_whitespace_preserved() -> None:
+    note = NoteCreate(note_type=NoteType.TEXT, title="  Hallo  ")
+    assert note.title == "Hallo"
+    assert note.body is None
+    assert note.items == []
+
+    coerced = NoteCreate.model_validate({"note_type": "text", "title": "   ", "body": "  Inhalt  "})
+    assert coerced.note_type is NoteType.TEXT
+    assert coerced.title == ""
+    assert coerced.body == "  Inhalt  "
+
+
+@pytest.mark.parametrize(
+    ("title", "body"),
+    [("", None), ("", ""), ("   ", "   \n\t  ")],
+)
+def test_note_create_text_rejects_empty_content(title: str, body: str | None) -> None:
+    with pytest.raises(ValidationError):
+        NoteCreate(note_type=NoteType.TEXT, title=title, body=body)
+
+
+def test_note_create_text_rejects_non_empty_items_allows_empty_list() -> None:
+    note = NoteCreate(note_type=NoteType.TEXT, title="Titel", items=[])
+    assert note.items == []
+
+    with pytest.raises(ValidationError):
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Titel",
+            items=[ChecklistItemInput(text="Milch")],
+        )
+
+
+def test_note_create_checklist_valid_title_or_items() -> None:
+    by_title = NoteCreate(note_type=NoteType.CHECKLIST, title="  Einkauf  ")
+    assert by_title.title == "Einkauf"
+    assert by_title.items == []
+
+    by_items = NoteCreate.model_validate(
+        {"note_type": "checklist", "items": [{"text": "  Milch  "}]}
+    )
+    assert by_items.note_type is NoteType.CHECKLIST
+    assert by_items.title == ""
+    assert by_items.items[0].text == "Milch"
+
+
+def test_note_create_checklist_rejects_empty_content() -> None:
+    with pytest.raises(ValidationError):
+        NoteCreate(note_type=NoteType.CHECKLIST)
+
+    with pytest.raises(ValidationError):
+        NoteCreate(note_type=NoteType.CHECKLIST, title="   ", items=[])
+
+
+@pytest.mark.parametrize("body", ["Text", "", "   "])
+def test_note_create_checklist_rejects_non_null_body(body: str) -> None:
+    with pytest.raises(ValidationError):
+        NoteCreate(note_type=NoteType.CHECKLIST, title="Einkauf", body=body)
+
+
+def test_note_create_title_max_length() -> None:
+    exact = "a" * MAX_NOTE_TITLE_LENGTH
+    padded = "  " + exact + "  "
+    assert NoteCreate(note_type=NoteType.TEXT, title=padded).title == exact
+
+    with pytest.raises(ValidationError):
+        NoteCreate(note_type=NoteType.TEXT, title="a" * (MAX_NOTE_TITLE_LENGTH + 1))
+
+
+def test_note_update_trims_title_and_tracks_model_fields_set() -> None:
+    empty = NoteUpdate()
+    assert empty.model_fields_set == set()
+
+    trimmed = NoteUpdate(title="  Neu  ")
+    assert trimmed.title == "Neu"
+    assert trimmed.model_fields_set == {"title"}
+
+    cleared = NoteUpdate(title="   ")
+    assert cleared.title == ""
+    assert cleared.model_fields_set == {"title"}
+
+    explicit_body = NoteUpdate(body=None)
+    assert explicit_body.body is None
+    assert explicit_body.model_fields_set == {"body"}
+
+    explicit_items = NoteUpdate(items=[])
+    assert explicit_items.items == []
+    assert explicit_items.model_fields_set == {"items"}
+
+    explicit_none_title = NoteUpdate(title=None)
+    assert explicit_none_title.title is None
+    assert explicit_none_title.model_fields_set == {"title"}
+
+    with pytest.raises(ValidationError):
+        NoteUpdate(title="a" * (MAX_NOTE_TITLE_LENGTH + 1))
+
+
+def test_note_response_utc_normalization_naive_and_aware() -> None:
+    def make_response(created_at: datetime, updated_at: datetime) -> NoteResponse:
+        return NoteResponse(
+            id=uuid4(),
+            note_type=NoteType.TEXT,
+            title="Hallo",
+            body=None,
+            items=[],
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+
+    naive = make_response(datetime(2026, 1, 15, 10, 30), datetime(2026, 1, 15, 10, 30))
+    assert naive.created_at == datetime(2026, 1, 15, 10, 30, tzinfo=UTC)
+    assert naive.created_at.tzinfo is UTC
+    assert naive.updated_at.tzinfo is UTC
+
+    offset = timezone(timedelta(hours=2))
+    aware = make_response(
+        datetime(2026, 1, 15, 12, 30, tzinfo=offset),
+        datetime(2026, 1, 15, 12, 30, tzinfo=offset),
+    )
+    assert aware.created_at == datetime(2026, 1, 15, 10, 30, tzinfo=UTC)
+    assert aware.created_at.tzinfo is UTC
+    assert aware.updated_at == datetime(2026, 1, 15, 10, 30, tzinfo=UTC)
+
+    utc_aware = make_response(
+        datetime(2026, 1, 15, 10, 30, tzinfo=UTC),
+        datetime(2026, 1, 15, 10, 30, tzinfo=UTC),
+    )
+    assert utc_aware.created_at.tzinfo is UTC
+    assert utc_aware.created_at == datetime(2026, 1, 15, 10, 30, tzinfo=UTC)
+
+
+def test_note_response_from_sqlite_orm_note_with_items(db_session: Session) -> None:
+    note = Note(note_type=NoteType.CHECKLIST.value, title="Einkauf", body=None)
+    note.items = [
+        ChecklistItem(text="Milch", is_checked=False, position=0),
+        ChecklistItem(text="Brot", is_checked=True, position=1),
+    ]
+    db_session.add(note)
+    db_session.flush()
+    note_id = note.id
+    db_session.commit()
+
+    db_session.expire_all()
+    reloaded = db_session.get(Note, note_id)
+    assert reloaded is not None
+
+    response = NoteResponse.model_validate(reloaded)
+    assert response.id == note_id
+    assert response.note_type is NoteType.CHECKLIST
+    assert response.title == "Einkauf"
+    assert response.body is None
+    assert response.created_at.tzinfo is UTC
+    assert response.updated_at.tzinfo is UTC
+    assert [(item.text, item.position, item.is_checked) for item in response.items] == [
+        ("Milch", 0, False),
+        ("Brot", 1, True),
+    ]
+    dumped = response.model_dump()
+    assert dumped["items"][0]["text"] == "Milch"
+    assert dumped["items"][1]["text"] == "Brot"
