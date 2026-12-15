@@ -257,6 +257,203 @@ def test_error_mapping_malformed_json_on_200() -> None:
         make_client(handler).list_notes()
 
 
+def test_list_notes_full_dto_deserialization() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/notes"
+        assert request.content == b""
+        return json_response(200, [text_note_dict(), checklist_note_dict()])
+
+    notes = make_client(handler).list_notes()
+    text = notes[0]
+    assert text.id == NOTE_ID
+    assert text.note_type == "text"
+    assert text.title == "Texttitel"
+    assert text.body == "Inhalt"
+    assert text.items == ()
+    assert text.created_at == "2026-12-15T00:00:00Z"
+    assert text.updated_at == "2026-12-15T00:00:00Z"
+
+    checklist = notes[1]
+    assert checklist.id == NOTE_ID
+    assert checklist.note_type == "checklist"
+    assert len(checklist.items) == 1
+    item = checklist.items[0]
+    assert isinstance(item, ChecklistItemDTO)
+    assert item.id == ITEM_ID
+    assert item.text == "Milch kaufen"
+    assert item.is_checked is False
+    assert item.position == 0
+
+
+def test_create_note_title_only_omits_body_and_items() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return json_response(201, text_note_dict(title="Nur Titel", body=None))
+
+    note = make_client(handler).create_note("text", title="Nur Titel")
+    assert seen[0] == {"note_type": "text", "title": "Nur Titel"}
+    assert "body" not in seen[0]
+    assert "items" not in seen[0]
+    assert note.body is None
+
+
+def test_url_trailing_slash_and_id_percent_encoding() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.raw_path in (
+            b"/api/v1/notes",
+            b"/api/v1/notes/id%2Fwith%20space",
+            b"/api/v1/notes/id%2Fwith%20space/items/item%2F1%202",
+        )
+        if request.url.raw_path == b"/api/v1/notes":
+            return json_response(200, [])
+        return json_response(200, text_note_dict())
+
+    client = NotizappClient("http://backend.test/", transport=httpx.MockTransport(handler))
+    assert client.list_notes() == []
+    assert client.get_note("id/with space").id == NOTE_ID
+    assert client.delete_note("id/with space") is None
+    assert client.patch_item("id/with space", "item/1 2", is_checked=True).id == NOTE_ID
+
+
+def test_connect_error_raises_backend_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    with pytest.raises(BackendUnavailableError) as exc_info:
+        make_client(handler).list_notes()
+    assert "connection refused" in str(exc_info.value)
+    assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+
+
+def test_timeout_error_raises_backend_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    with pytest.raises(BackendUnavailableError) as exc_info:
+        make_client(handler).list_notes()
+    assert "timed out" in str(exc_info.value)
+    assert isinstance(exc_info.value.__cause__, httpx.ReadTimeout)
+
+
+@pytest.mark.parametrize(
+    ("response_kwargs", "expected_detail"),
+    [
+        ({"json": {"detail": "Service unavailable"}}, "Service unavailable"),
+        ({"text": "upstream down"}, "upstream down"),
+        ({}, "HTTP 503"),
+    ],
+)
+def test_http_503_raises_backend_unavailable(
+    response_kwargs: dict[str, Any], expected_detail: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, **response_kwargs)
+
+    with pytest.raises(BackendUnavailableError) as exc_info:
+        make_client(handler).list_notes()
+    message = str(exc_info.value)
+    assert "503" in message
+    assert expected_detail in message
+
+
+def test_http_404_raises_note_not_found() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response(404, {"detail": "Notiz nicht gefunden"})
+
+    client = make_client(handler)
+    with pytest.raises(NoteNotFoundError, match="Notiz nicht gefunden"):
+        client.get_note(NOTE_ID)
+    with pytest.raises(NoteNotFoundError, match="Notiz nicht gefunden"):
+        client.update_note(NOTE_ID, title="X")
+    with pytest.raises(NoteNotFoundError, match="Notiz nicht gefunden"):
+        client.delete_note(NOTE_ID)
+    with pytest.raises(NoteNotFoundError, match="Notiz nicht gefunden"):
+        client.patch_item(NOTE_ID, ITEM_ID, is_checked=True)
+
+
+def test_http_422_and_400_raise_api_validation_error() -> None:
+    def fastapi_list(request: httpx.Request) -> httpx.Response:
+        return json_response(
+            422,
+            {
+                "detail": [
+                    {"loc": ["body", "title"], "msg": "Field required", "type": "missing"},
+                    {
+                        "loc": ["body", "items"],
+                        "msg": "List should have at least 1 item",
+                        "type": "too_short",
+                    },
+                ]
+            },
+        )
+
+    with pytest.raises(ApiValidationError) as exc_info:
+        make_client(fastapi_list).create_note("text", title="")
+    assert exc_info.value.detail == "Field required; List should have at least 1 item"
+
+    def string_422(request: httpx.Request) -> httpx.Response:
+        return json_response(422, {"detail": "Titel darf nicht leer sein"})
+
+    with pytest.raises(ApiValidationError) as exc_info:
+        make_client(string_422).create_note("text", title="")
+    assert exc_info.value.detail == "Titel darf nicht leer sein"
+
+    def bad_request(request: httpx.Request) -> httpx.Response:
+        return json_response(400, {"detail": "Ungueltige Anfrage"})
+
+    with pytest.raises(ApiValidationError) as exc_info:
+        make_client(bad_request).create_note("text", title="x")
+    assert exc_info.value.detail == "Ungueltige Anfrage"
+
+
+def test_unexpected_4xx_raises_backend_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response(403, {"detail": "Forbidden"})
+
+    with pytest.raises(BackendUnavailableError) as exc_info:
+        make_client(handler).list_notes()
+    message = str(exc_info.value)
+    assert "403" in message
+    assert "Forbidden" in message
+
+
+def test_malformed_200_responses_raise_backend_unavailable() -> None:
+    def invalid_json(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="not-json")
+
+    with pytest.raises(BackendUnavailableError, match="invalid JSON"):
+        make_client(invalid_json).get_note(NOTE_ID)
+    with pytest.raises(BackendUnavailableError, match="invalid JSON"):
+        make_client(invalid_json).list_notes()
+
+    def non_object(request: httpx.Request) -> httpx.Response:
+        return json_response(200, [])
+
+    with pytest.raises(BackendUnavailableError):
+        make_client(non_object).get_note(NOTE_ID)
+
+    def non_list(request: httpx.Request) -> httpx.Response:
+        return json_response(200, {"id": NOTE_ID})
+
+    with pytest.raises(BackendUnavailableError):
+        make_client(non_list).list_notes()
+
+    def missing_keys(request: httpx.Request) -> httpx.Response:
+        return json_response(200, {"id": NOTE_ID})
+
+    with pytest.raises(BackendUnavailableError, match="malformed note payload"):
+        make_client(missing_keys).get_note(NOTE_ID)
+
+    def missing_keys_list(request: httpx.Request) -> httpx.Response:
+        return json_response(200, [{"id": NOTE_ID}])
+
+    with pytest.raises(BackendUnavailableError, match="malformed note payload"):
+        make_client(missing_keys_list).list_notes()
+
+
 def test_api_client_has_no_backend_imports() -> None:
     source = (
         Path(__file__).resolve().parents[1] / "src" / "notizapp_frontend" / "api_client.py"
