@@ -1,9 +1,12 @@
 """Tests for NoteRepository persistence operations."""
 
 from datetime import UTC, datetime
+from typing import cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import Engine
+import pytest
+from sqlalchemy import Engine, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from notizapp_backend.models.note import ChecklistItem, Note, NoteType
@@ -71,7 +74,7 @@ def test_list_notes_deterministic_ordering(db_session: Session) -> None:
         created_at=T1,
         updated_at=T2,
     )
-    for note in (n1, n2, n3, n4):
+    for note in (n4, n3, n2, n1):
         db_session.add(note)
     expected_ids = [n1.id, n2.id, n3.id, n4.id]
     db_session.commit()
@@ -108,6 +111,40 @@ def test_list_notes_and_get_note_eagerly_load_items(db_session: Session) -> None
     db_session.expunge_all()
     assert fetched is not None
     assert [item.text for item in fetched.items] == ["A", "B", "C"]
+
+
+def test_note_items_ordered_by_position_and_id_tiebreaker(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    id_pos0 = UUID("00000000-0000-0000-0000-000000000030")
+    id_pos1_low = UUID("00000000-0000-0000-0000-000000000010")
+    id_pos1_high = UUID("00000000-0000-0000-0000-000000000020")
+    note = Note(
+        id=uuid4(),
+        note_type=NoteType.CHECKLIST,
+        title="Ordered",
+        body=None,
+        items=[
+            ChecklistItem(id=id_pos1_high, text="Tie-High", position=1),
+            ChecklistItem(id=id_pos0, text="First", position=0),
+            ChecklistItem(id=id_pos1_low, text="Tie-Low", position=1),
+        ],
+    )
+    db_session.add(note)
+    note_id = note.id
+    db_session.commit()
+    db_session.expunge_all()
+    expected_item_ids = [id_pos0, id_pos1_low, id_pos1_high]
+
+    fetched = repo.get_note(note_id)
+    db_session.expunge_all()
+    assert fetched is not None
+    assert [item.id for item in fetched.items] == expected_item_ids
+    assert [item.text for item in fetched.items] == ["First", "Tie-Low", "Tie-High"]
+
+    listed = repo.list_notes()
+    db_session.expunge_all()
+    assert len(listed) == 1
+    assert [item.id for item in listed[0].items] == expected_item_ids
 
 
 def test_get_item_found_missing_and_wrong_note(db_session: Session) -> None:
@@ -155,6 +192,55 @@ def test_delete_note_cascades_checklist_items(db_session: Session) -> None:
     assert repo.get_item(note_id, item_id) is None
 
 
+def test_delete_note_cascades_all_items_without_affecting_other_notes(
+    db_session: Session,
+) -> None:
+    repo = NoteRepository(db_session)
+    item_1 = ChecklistItem(id=uuid4(), text="Step 1", position=0)
+    item_2 = ChecklistItem(id=uuid4(), text="Step 2", position=1)
+    note_to_delete = Note(
+        id=uuid4(),
+        note_type=NoteType.CHECKLIST,
+        title="Todo",
+        body=None,
+        items=[item_1, item_2],
+    )
+    other_item = ChecklistItem(id=uuid4(), text="Other", position=0)
+    other_note = Note(
+        id=uuid4(),
+        note_type=NoteType.CHECKLIST,
+        title="Other note",
+        body=None,
+        items=[other_item],
+    )
+    db_session.add_all([note_to_delete, other_note])
+    deleted_note_id = note_to_delete.id
+    item_1_id = item_1.id
+    item_2_id = item_2.id
+    other_note_id = other_note.id
+    other_item_id = other_item.id
+    db_session.commit()
+    db_session.expunge_all()
+
+    target = repo.get_note(deleted_note_id)
+    assert target is not None
+    repo.delete_note(target)
+    repo.commit()
+    db_session.expunge_all()
+
+    assert repo.get_note(deleted_note_id) is None
+    remaining_items = db_session.scalars(
+        select(ChecklistItem).where(ChecklistItem.note_id == deleted_note_id)
+    ).all()
+    assert remaining_items == []
+    assert db_session.get(ChecklistItem, item_1_id) is None
+    assert db_session.get(ChecklistItem, item_2_id) is None
+
+    remaining = repo.get_note(other_note_id)
+    assert remaining is not None
+    assert [item.id for item in remaining.items] == [other_item_id]
+
+
 def test_flush_does_not_commit_and_commit_persists(db_session: Session, db_engine: Engine) -> None:
     repo = NoteRepository(db_session)
 
@@ -180,3 +266,27 @@ def test_flush_does_not_commit_and_commit_persists(db_session: Session, db_engin
         assert fetched.title == "Saved"
     finally:
         other_session.close()
+
+
+def test_invalid_note_type_raises_integrity_error(db_session: Session) -> None:
+    invalid_note = Note(
+        note_type=cast(NoteType, "invalid"),
+        title="Invalid type",
+        body=None,
+    )
+    db_session.add(invalid_note)
+    with pytest.raises(IntegrityError) as exc_info:
+        db_session.flush()
+    assert "ck_notes_note_type" in str(exc_info.value)
+    db_session.rollback()
+
+
+def test_negative_position_raises_integrity_error(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    note = repo.add_note(Note(note_type=NoteType.CHECKLIST, title="Checklist", body=None))
+    invalid_item = ChecklistItem(note_id=note.id, text="Negative", position=-1)
+    db_session.add(invalid_item)
+    with pytest.raises(IntegrityError) as exc_info:
+        db_session.flush()
+    assert "ck_checklist_items_position" in str(exc_info.value)
+    db_session.rollback()
