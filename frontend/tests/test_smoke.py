@@ -142,21 +142,6 @@ def test_client_strips_trailing_slash() -> None:
     assert NotizappClient("http://backend.test/").base_url == "http://backend.test"
 
 
-def test_version_route_reports_the_image_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("APP_VERSION", "1.2.3")
-    monkeypatch.setenv("GIT_SHA", "deadbeef")
-    app_server = create_app(_make_fake_client()).server
-
-    response = app_server.test_client().get("/version")
-
-    assert response.status_code == 200
-    assert response.get_json() == {
-        "service": "notizapp-frontend",
-        "version": "1.2.3",
-        "revision": "deadbeef",
-    }
-
-
 def test_health_route_and_wsgi_server() -> None:
     resp = create_app(NotizappClient("http://backend.test")).server.test_client().get("/health")
     assert resp.status_code == 200

@@ -26,12 +26,6 @@ COPY database ./database
 
 RUN uv sync --frozen --no-dev --all-packages
 
-# Set by the factory's app-deploy (`APP_VERSION` from the root pyproject.toml, `GIT_SHA`).
-ARG APP_VERSION=""
-ARG GIT_SHA=""
-ENV APP_VERSION=${APP_VERSION} \
-    GIT_SHA=${GIT_SHA}
-
 RUN useradd --create-home --uid 10001 appuser \
     && chown -R 10001:10001 /app
 
