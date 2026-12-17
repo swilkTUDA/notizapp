@@ -8,7 +8,7 @@ from dash import Dash
 
 from notizapp_frontend import callbacks as callbacks_module
 from notizapp_frontend.api_client import NotizappClient
-from notizapp_frontend.app import create_app
+from notizapp_frontend.app import create_app, server
 
 
 def _make_fake_client() -> NotizappClient:
@@ -140,3 +140,10 @@ def test_register_callbacks_delegates_to_all_five_modules(
 
 def test_client_strips_trailing_slash() -> None:
     assert NotizappClient("http://backend.test/").base_url == "http://backend.test"
+
+
+def test_health_route_and_wsgi_server() -> None:
+    resp = create_app(NotizappClient("http://backend.test")).server.test_client().get("/health")
+    assert resp.status_code == 200
+    assert resp.get_json() == {"status": "ok"}
+    assert server is not None  # gunicorn entry point `notizapp_frontend.app:server`
