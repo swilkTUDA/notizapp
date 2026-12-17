@@ -17,6 +17,7 @@ Feature scope comes from the GitHub epic and story issues.
 | Migrations | Every table/column change needs an Alembic migration in `database/migrations/versions/`. Every ORM model is defined in or imported by `notizapp_backend/models/__init__.py`. |
 | Frontend boundary | `frontend/` never imports `notizapp_backend`; it calls the backend over HTTP via `notizapp_frontend/api_client.py`. |
 | Configuration | Environment variables with prefix `NOTIZAPP_` (`pydantic-settings`), documented in `.env.example`. No secrets in the repo. |
+| Containers & Probes | Single root multi-arch (`linux/amd64`, `linux/arm64`) non-root (`10001:10001`) `Dockerfile` compatible with `readOnlyRootFilesystem: true`. Both backend (`:8001`) and frontend (`:8050`) expose `/health` and `/ready` (see `docs/specs/kubernetes-deployment.md`). |
 | UI language | User-facing texts are German. |
 | Git | Never push to `main`; work on an issue branch and open a PR with `Closes #<N>`. |
 
@@ -35,6 +36,7 @@ Feature scope comes from the GitHub epic and story issues.
   - `callbacks.py`: `register_callbacks(app, client)`
 - `frontend/tests/`: pytest suite (mock HTTP with `httpx.MockTransport` or fake clients)
 - `alembic.ini` (repo root), `database/migrations/`: Alembic environment and versions
+- `docs/`: architecture overview (`docs/ARCHITECTURE.md`), ADRs (`docs/adr/`), and specs (`docs/specs/`)
 
 ## Local run
 ```bash
