@@ -9,6 +9,7 @@ from dash import Dash
 from notizapp_frontend.api_client import NotizappClient
 from notizapp_frontend.callbacks import register_callbacks
 from notizapp_frontend.layout import build_layout
+from notizapp_frontend.version import app_version, git_revision
 
 
 def create_app(client: NotizappClient) -> Dash:
@@ -21,6 +22,16 @@ def create_app(client: NotizappClient) -> Dash:
     app.server.add_url_rule("/health", "health", health, methods=["GET"])
     app.layout = build_layout()
     register_callbacks(app, client)
+
+    @app.server.route("/version")  # type: ignore[untyped-decorator]
+    def _version() -> dict[str, str | None]:
+        """Semantic version and commit of this frontend build."""
+        return {
+            "service": "notizapp-frontend",
+            "version": app_version(),
+            "revision": git_revision(),
+        }
+
     return app
 
 
