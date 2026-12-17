@@ -8,7 +8,7 @@ from dash import Dash
 
 from notizapp_frontend import callbacks as callbacks_module
 from notizapp_frontend.api_client import NotizappClient
-from notizapp_frontend.app import create_app
+from notizapp_frontend.app import create_app, server
 
 
 def _make_fake_client() -> NotizappClient:
@@ -145,9 +145,9 @@ def test_client_strips_trailing_slash() -> None:
 def test_version_route_reports_the_image_version(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_VERSION", "1.2.3")
     monkeypatch.setenv("GIT_SHA", "deadbeef")
-    server = create_app(_make_fake_client()).server
+    app_server = create_app(_make_fake_client()).server
 
-    response = server.test_client().get("/version")
+    response = app_server.test_client().get("/version")
 
     assert response.status_code == 200
     assert response.get_json() == {
@@ -155,3 +155,10 @@ def test_version_route_reports_the_image_version(monkeypatch: pytest.MonkeyPatch
         "version": "1.2.3",
         "revision": "deadbeef",
     }
+
+
+def test_health_route_and_wsgi_server() -> None:
+    resp = create_app(NotizappClient("http://backend.test")).server.test_client().get("/health")
+    assert resp.status_code == 200
+    assert resp.get_json() == {"status": "ok"}
+    assert server is not None  # gunicorn entry point `notizapp_frontend.app:server`
