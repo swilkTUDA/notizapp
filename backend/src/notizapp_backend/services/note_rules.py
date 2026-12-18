@@ -1,4 +1,4 @@
-"""Pure domain exceptions and checklist business rules for notes (see ADR-0002)."""
+"""Pure domain exceptions, checklist, and label business rules for notes (see ADR-0002)."""
 
 from datetime import UTC, datetime
 from uuid import UUID
@@ -132,12 +132,47 @@ def apply_item_patch(
     note.items[:] = ordered_items
 
 
+MAX_LABELS_PER_NOTE = 5
+MAX_LABEL_LENGTH = 50
+
+
+def normalize_label_names(raw_labels: list[str]) -> list[tuple[str, str]]:
+    """Trim, validate, and deduplicate raw label names.
+
+    Returns ``(name, normalized_name)`` tuples in first-occurrence order, where
+    ``name`` preserves the casing of the first trimmed occurrence and
+    ``normalized_name`` is its lowercased form used for case-insensitive
+    deduplication. Raises :class:`NoteValidationError` when an entry is empty
+    after trimming, exceeds ``MAX_LABEL_LENGTH`` characters after trimming, or
+    when more than ``MAX_LABELS_PER_NOTE`` distinct labels remain.
+    """
+    normalized: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw_label in raw_labels:
+        name = raw_label.strip()
+        if not name:
+            raise NoteValidationError("Label names must not be empty.")
+        if len(name) > MAX_LABEL_LENGTH:
+            raise NoteValidationError(f"Label names must not exceed {MAX_LABEL_LENGTH} characters.")
+        normalized_name = name.lower()
+        if normalized_name in seen:
+            continue
+        seen.add(normalized_name)
+        normalized.append((name, normalized_name))
+    if len(normalized) > MAX_LABELS_PER_NOTE:
+        raise NoteValidationError(f"A note may have at most {MAX_LABELS_PER_NOTE} labels.")
+    return normalized
+
+
 __all__ = [
+    "MAX_LABELS_PER_NOTE",
+    "MAX_LABEL_LENGTH",
     "ChecklistItemNotFoundError",
     "NoteNotFoundError",
     "NoteValidationError",
     "apply_item_patch",
     "ensure_note_not_empty",
+    "normalize_label_names",
     "sync_checklist_items",
     "utc_now",
 ]

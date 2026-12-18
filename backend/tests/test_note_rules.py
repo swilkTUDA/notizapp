@@ -8,11 +8,14 @@ from sqlalchemy.orm import Session
 from notizapp_backend.models.note import ChecklistItem, Note, NoteType
 from notizapp_backend.schemas.checklist import ChecklistItemInput, ChecklistItemPatch
 from notizapp_backend.services.note_rules import (
+    MAX_LABEL_LENGTH,
+    MAX_LABELS_PER_NOTE,
     ChecklistItemNotFoundError,
     NoteNotFoundError,
     NoteValidationError,
     apply_item_patch,
     ensure_note_not_empty,
+    normalize_label_names,
     sync_checklist_items,
     utc_now,
 )
@@ -309,3 +312,58 @@ def test_sync_and_patch_with_db_session(db_session: Session) -> None:
     assert [item.position for item in items] == [0, 1]
     assert items[0].text == "Birnen"
     assert items[1].text == "Cheesecake"
+
+
+def test_normalize_label_names_empty_list_returns_empty() -> None:
+    assert normalize_label_names([]) == []
+
+
+def test_normalize_label_names_trims_whitespace() -> None:
+    assert normalize_label_names(["  Arbeit  ", "\tPrivat\n"]) == [
+        ("Arbeit", "arbeit"),
+        ("Privat", "privat"),
+    ]
+
+
+def test_normalize_label_names_deduplicates_case_insensitively() -> None:
+    assert normalize_label_names(["  Work ", "work", "WORK"]) == [("Work", "work")]
+
+
+def test_normalize_label_names_allows_max_number_of_labels() -> None:
+    labels = [f"Label-{index}" for index in range(MAX_LABELS_PER_NOTE)]
+    assert normalize_label_names(labels) == [(label, label.lower()) for label in labels]
+
+
+def test_normalize_label_names_counts_distinct_labels_towards_limit() -> None:
+    # Six raw entries collapse to four distinct labels and stay valid.
+    labels = ["Work", "work", "  WORK  ", "Private", "Urlaub", "Einkauf"]
+    assert normalize_label_names(labels) == [
+        ("Work", "work"),
+        ("Private", "private"),
+        ("Urlaub", "urlaub"),
+        ("Einkauf", "einkauf"),
+    ]
+
+
+def test_normalize_label_names_allows_label_at_max_length() -> None:
+    label = "x" * MAX_LABEL_LENGTH
+    assert normalize_label_names([f"  {label}  "]) == [(label, label)]
+
+
+@pytest.mark.parametrize("invalid_label", ["", "   ", "\t\n"])
+def test_normalize_label_names_rejects_empty_or_whitespace_only_labels(
+    invalid_label: str,
+) -> None:
+    with pytest.raises(NoteValidationError):
+        normalize_label_names(["Valid", invalid_label])
+
+
+def test_normalize_label_names_rejects_label_longer_than_max_length() -> None:
+    with pytest.raises(NoteValidationError):
+        normalize_label_names(["x" * (MAX_LABEL_LENGTH + 1)])
+
+
+def test_normalize_label_names_rejects_more_than_max_number_of_labels() -> None:
+    labels = [f"Label-{index}" for index in range(MAX_LABELS_PER_NOTE + 1)]
+    with pytest.raises(NoteValidationError):
+        normalize_label_names(labels)
