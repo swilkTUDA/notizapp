@@ -2,19 +2,21 @@
 
 from typing import Any
 
-from dash import Dash, no_update
+from dash import Dash, html, no_update
 
 from notizapp_frontend.api_client import NotizappClient
 from notizapp_frontend.callbacks_list import (
+    FILTERED_EMPTY_STATE_TEXT,
     _resolve_banner_state,
     _resolve_load_error,
     _resolve_toggle_trigger,
     load_labels_data,
     load_notes_data,
     register_list_callbacks,
+    render_notes_grid_for_filters,
     toggle_card_item_action,
 )
-from notizapp_frontend.components import BACKEND_UNREACHABLE_TEXT
+from notizapp_frontend.components import BACKEND_UNREACHABLE_TEXT, EMPTY_STATE_TEXT
 from notizapp_frontend.draft_helpers import STALE_NOTE_ERROR
 from notizapp_frontend.layout import build_layout
 from notizapp_frontend.models import (
@@ -43,6 +45,20 @@ def _checklist_note() -> NoteDTO:
 
 def _checklist_note_dict() -> dict[str, Any]:
     return _checklist_note().to_dict()
+
+
+def _collect_text(node: Any) -> list[str]:
+    if isinstance(node, str):
+        return [node]
+    if isinstance(node, list | tuple):
+        collected: list[str] = []
+        for item in node:
+            collected.extend(_collect_text(item))
+        return collected
+    children = getattr(node, "children", None)
+    if children is not None:
+        return _collect_text(children)
+    return []
 
 
 class _FakeClient(NotizappClient):
@@ -394,3 +410,64 @@ def test_register_list_callbacks_wires_search_label_filter_and_labels_refresh() 
     # No prevent_initial_call: the label filter and editor datalist are
     # populated on initial page load, before the first save (issue #97).
     assert not labels_refresh.get("prevent_initial_call")
+
+
+def test_render_notes_grid_for_filters_empty_with_search_query() -> None:
+    result = render_notes_grid_for_filters([], q="  Milch  ", label=None)
+
+    assert isinstance(result, html.P)
+    assert result.children == FILTERED_EMPTY_STATE_TEXT
+    assert result.children == "Keine passenden Notizen gefunden."
+    assert result.className == "text-muted text-center mb-0"
+
+
+def test_render_notes_grid_for_filters_empty_with_label() -> None:
+    result = render_notes_grid_for_filters([], q=None, label="  Einkauf  ")
+
+    assert isinstance(result, html.P)
+    assert result.children == FILTERED_EMPTY_STATE_TEXT
+    assert result.className == "text-muted text-center mb-0"
+
+
+def test_render_notes_grid_for_filters_empty_with_both_filters() -> None:
+    result = render_notes_grid_for_filters([], q="Milch", label="Einkauf")
+
+    assert isinstance(result, html.P)
+    assert result.children == FILTERED_EMPTY_STATE_TEXT
+    assert result.className == "text-muted text-center mb-0"
+
+
+def test_render_notes_grid_for_filters_empty_without_active_filters() -> None:
+    for q, label in ((None, None), ("", ""), ("   ", "\t\n")):
+        result = render_notes_grid_for_filters([], q=q, label=label)
+
+        text = _collect_text(result)
+        assert EMPTY_STATE_TEXT in text
+        assert FILTERED_EMPTY_STATE_TEXT not in text
+
+
+def test_render_notes_grid_for_filters_non_empty_renders_cards_with_and_without_filters() -> None:
+    notes = [_checklist_note_dict()]
+
+    for q, label in ((None, None), ("Milch", "Einkauf")):
+        result = render_notes_grid_for_filters(notes, q=q, label=label)
+
+        assert not isinstance(result, html.P)
+        text = _collect_text(result)
+        assert "Einkaufsliste" in text
+        assert EMPTY_STATE_TEXT not in text
+        assert FILTERED_EMPTY_STATE_TEXT not in text
+
+
+def test_register_list_callbacks_grid_reads_filter_states() -> None:
+    app = Dash(__name__)
+    app.layout = build_layout()
+
+    register_list_callbacks(app, _FakeClient())
+
+    entry = app.callback_map["notes-grid-container.children"]
+    assert entry["inputs"] == [{"id": "notes-store", "property": "data"}]
+    assert entry["state"] == [
+        {"id": "global-search-input", "property": "value"},
+        {"id": "global-label-filter", "property": "value"},
+    ]

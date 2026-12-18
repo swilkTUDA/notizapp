@@ -8,7 +8,7 @@ strings are German and imported from the existing frontend constants.
 
 from typing import Any, Final
 
-from dash import ALL, Dash, Input, Output, State, ctx, no_update
+from dash import ALL, Dash, Input, Output, State, ctx, html, no_update
 from dash.development.base_component import Component
 
 from notizapp_frontend.api_client import NotizappClient
@@ -22,14 +22,38 @@ from notizapp_frontend.models import (
 )
 
 __all__ = [
+    "FILTERED_EMPTY_STATE_TEXT",
     "load_labels_data",
     "load_notes_data",
     "register_list_callbacks",
+    "render_notes_grid_for_filters",
     "toggle_card_item_action",
 ]
 
 #: German fallback shown when the backend raises an `ApiValidationError` without a message.
 _VALIDATION_ERROR_FALLBACK: Final[str] = "Ungültige Eingabe."
+
+#: German empty-state text shown when active search/label filters match no notes.
+FILTERED_EMPTY_STATE_TEXT: Final[str] = "Keine passenden Notizen gefunden."
+
+
+def render_notes_grid_for_filters(
+    notes: list[dict[str, Any]],
+    q: str | None = None,
+    label: str | None = None,
+) -> Component:
+    """Render the notes grid or a German filtered empty state when active filters match nothing.
+
+    When ``notes`` is empty and either ``q`` or ``label`` is non-blank after stripping
+    whitespace, returns a muted centered paragraph with ``FILTERED_EMPTY_STATE_TEXT``.
+    Otherwise delegates to ``render_notes_grid(notes)`` so the unfiltered empty state
+    (``EMPTY_STATE_TEXT``) and card grid remain unchanged.
+    """
+    q_clean = q.strip() if isinstance(q, str) else ""
+    label_clean = label.strip() if isinstance(label, str) else ""
+    if not notes and (q_clean or label_clean):
+        return html.P(FILTERED_EMPTY_STATE_TEXT, className="text-muted text-center mb-0")
+    return render_notes_grid(notes)
 
 
 def _serialize_note(note: NoteDTO) -> dict[str, Any]:
@@ -225,11 +249,15 @@ def register_list_callbacks(app: Dash, client: NotizappClient) -> None:
     @app.callback(
         Output("notes-grid-container", "children"),
         Input("notes-store", "data"),
+        State("global-search-input", "value"),
+        State("global-label-filter", "value"),
     )
     def _render_notes_grid_callback(
         notes: list[dict[str, Any]] | None,
+        q: str | None = None,
+        label: str | None = None,
     ) -> Component:
-        return render_notes_grid(notes if isinstance(notes, list) else [])
+        return render_notes_grid_for_filters(notes if isinstance(notes, list) else [], q, label)
 
     @app.callback(
         Output("error-banner-alert", "is_open"),
