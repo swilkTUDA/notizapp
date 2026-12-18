@@ -21,6 +21,14 @@ from notizapp_backend.services.note_rules import (
 )
 
 
+def _normalize_filter(value: str | None) -> str | None:
+    """Strip whitespace from an optional filter string, returning ``None`` if blank."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
 class NoteService:
     """Orchestrates note and checklist CRUD while enforcing ADR-0002 invariants."""
 
@@ -38,9 +46,16 @@ class NoteService:
             else LabelRepository(repo._db)
         )
 
-    def list_notes(self) -> list[Note]:
-        """Return all notes, newest-updated first, with items eagerly loaded."""
-        return self._repo.list_notes()
+    def list_notes(
+        self,
+        q: str | None = None,
+        label: str | None = None,
+    ) -> list[Note]:
+        """Return notes newest-updated first, optionally filtered by query and label."""
+        return self._repo.list_notes(
+            q=_normalize_filter(q),
+            label=_normalize_filter(label),
+        )
 
     def list_labels(self, q: str | None = None) -> list[Label]:
         """Return all labels sorted by normalized name, optionally filtered by query."""
