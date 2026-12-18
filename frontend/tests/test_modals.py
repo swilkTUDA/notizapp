@@ -1,14 +1,17 @@
-"""Unit tests for German editor/delete modals and checklist draft row renderer."""
+"""Unit tests for German editor/delete modals, draft rows, and label chips."""
 
 from collections.abc import Iterator
 from typing import Any
 
 import dash_bootstrap_components as dbc
+from dash import dcc, html
 
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_options
 from notizapp_frontend.modals import (
     build_delete_modal,
     build_editor_modal,
     render_draft_items,
+    render_draft_labels,
 )
 
 
@@ -155,3 +158,84 @@ def test_render_draft_items_empty_and_missing_fields() -> None:
     assert second_text.value == ""
     second_check = _find_by_id(rows[1], {"type": "draft-item-check", "index": 1})
     assert second_check.value is True
+
+
+def test_build_editor_modal_color_and_label_controls() -> None:
+    modal = build_editor_modal()
+
+    color_input = _find_by_id(modal, "editor-color-input")
+    assert isinstance(color_input, dbc.RadioItems)
+    assert color_input.value == DEFAULT_NOTE_COLOR == "default"
+    assert color_input.options == color_options()
+    assert len(color_input.options) == 5
+    assert color_input.inline is True
+
+    datalist = _find_by_id(modal, "editor-label-datalist")
+    assert isinstance(datalist, html.Datalist)
+
+    label_input = _find_by_id(modal, "editor-label-input")
+    assert isinstance(label_input, dcc.Input)
+    assert label_input.list == "editor-label-datalist"
+    assert label_input.className == "form-control"
+    assert label_input.maxLength == 50
+    assert label_input.type == "text"
+    assert label_input.value == ""
+
+    add_label_button = _find_by_id(modal, "editor-add-label-btn")
+    assert isinstance(add_label_button, dbc.Button)
+    assert add_label_button.children == "Hinzufügen"
+    assert add_label_button.type == "button"
+
+    feedback = _find_by_id(modal, "editor-label-feedback")
+    assert isinstance(feedback, html.Div)
+
+    labels_container = _find_by_id(modal, "editor-labels-container")
+    assert isinstance(labels_container, html.Div)
+
+    label_texts = {
+        getattr(comp, "children", None)
+        for comp in _iter_components(modal)
+        if isinstance(comp, dbc.Label)
+    }
+    assert "Farbe" in label_texts
+    assert "Labels" in label_texts
+
+    wrapper_ids: set[Any] = set()
+    for wrapper_id in ("editor-body-wrapper", "editor-checklist-wrapper"):
+        wrapper = _find_by_id(modal, wrapper_id)
+        for comp in _iter_components(wrapper):
+            wrapper_ids.add(getattr(comp, "id", None))
+    assert "editor-color-input" not in wrapper_ids
+    assert "editor-label-input" not in wrapper_ids
+
+
+def test_render_draft_labels_renders_removable_chips() -> None:
+    chips = render_draft_labels(["Arbeit", "Privat"])
+    assert len(chips) == 2
+    assert all(isinstance(chip, dbc.Badge) for chip in chips)
+
+    for idx, label in enumerate(["Arbeit", "Privat"]):
+        chip = chips[idx]
+        assert chip.children[0].children == label
+        remove_button = _find_by_id(chip, {"type": "remove-draft-label-btn", "index": idx})
+        assert isinstance(remove_button, html.Button)
+        assert remove_button.children == "✕"
+        assert remove_button.type == "button"
+        assert remove_button.n_clicks == 0
+        assert remove_button.title == f"Label {label} entfernen"
+
+
+def test_render_draft_labels_empty_and_multiple_german_labels() -> None:
+    assert render_draft_labels([]) == []
+
+    labels = ["Büro", "Überweisung", "Grün", "Wichtig", "Ideen"]
+    chips = render_draft_labels(labels)
+    assert len(chips) == 5
+    assert all(isinstance(chip, dbc.Badge) for chip in chips)
+    assert labels == ["Büro", "Überweisung", "Grün", "Wichtig", "Ideen"]
+
+    for idx, label in enumerate(labels):
+        assert chips[idx].children[0].children == label
+        remove_button = _find_by_id(chips[idx], {"type": "remove-draft-label-btn", "index": idx})
+        assert remove_button.id == {"type": "remove-draft-label-btn", "index": idx}
+        assert remove_button.title == f"Label {label} entfernen"

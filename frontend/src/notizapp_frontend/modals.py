@@ -1,9 +1,11 @@
-"""German Dash Bootstrap modal components and checklist draft row renderer."""
+"""German Dash Bootstrap modal components and draft item/label renderers."""
 
 from typing import Any
 
 import dash_bootstrap_components as dbc
-from dash import html
+from dash import dcc, html
+
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_options
 
 
 def build_editor_modal() -> dbc.Modal:
@@ -54,6 +56,65 @@ def build_editor_modal() -> dbc.Modal:
                                 size="sm",
                                 type="button",
                                 n_clicks=0,
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="mt-3 mb-3",
+                        children=[
+                            dbc.Label(
+                                "Farbe",
+                                html_for="editor-color-input",
+                                className="form-label fw-semibold d-block",
+                            ),
+                            dbc.RadioItems(
+                                id="editor-color-input",
+                                options=color_options(),
+                                value=DEFAULT_NOTE_COLOR,
+                                inline=True,
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="mb-2",
+                        children=[
+                            dbc.Label(
+                                "Labels",
+                                html_for="editor-label-input",
+                                className="form-label fw-semibold d-block",
+                            ),
+                            html.Datalist(id="editor-label-datalist", children=[]),
+                            dbc.InputGroup(
+                                className="mb-2",
+                                children=[
+                                    dcc.Input(
+                                        id="editor-label-input",
+                                        type="text",
+                                        value="",
+                                        list="editor-label-datalist",
+                                        placeholder="Label hinzufügen",
+                                        className="form-control",
+                                        maxLength=50,
+                                        n_submit=0,
+                                    ),
+                                    dbc.Button(
+                                        "Hinzufügen",
+                                        id="editor-add-label-btn",
+                                        color="secondary",
+                                        outline=True,
+                                        type="button",
+                                        n_clicks=0,
+                                    ),
+                                ],
+                            ),
+                            html.Div(
+                                id="editor-label-feedback",
+                                className="text-danger small mb-2",
+                            ),
+                            html.Div(
+                                id="editor-labels-container",
+                                className="d-flex flex-wrap gap-2",
+                                children=[],
                             ),
                         ],
                     ),
@@ -174,3 +235,29 @@ def render_draft_items(items: list[dict[str, Any]]) -> list[dbc.InputGroup]:
             )
         )
     return rows
+
+
+def render_draft_labels(labels: list[str]) -> list[dbc.Badge]:
+    """Render removable draft label chips with pattern-matching remove buttons."""
+    chips: list[dbc.Badge] = []
+    for idx, label in enumerate(labels):
+        chips.append(
+            dbc.Badge(
+                color="light",
+                text_color="dark",
+                pill=True,
+                className="border d-inline-flex align-items-center gap-1 px-2 py-1",
+                children=[
+                    html.Span(label),
+                    html.Button(
+                        "✕",
+                        id={"type": "remove-draft-label-btn", "index": idx},
+                        type="button",
+                        n_clicks=0,
+                        title=f"Label {label} entfernen",
+                        className="border-0 bg-transparent p-0 ms-1 text-secondary",
+                    ),
+                ],
+            )
+        )
+    return chips
