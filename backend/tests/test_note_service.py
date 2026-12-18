@@ -600,3 +600,113 @@ def test_note_service_accepts_explicit_label_repository(db_session: Session) -> 
     assert fetched is not None
     assert [label.name for label in fetched.labels] == ["Explizit"]
     assert [label.name for label in service.list_labels()] == ["Explizit"]
+
+
+def test_list_notes_filters_by_q_label_and_combined(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _freeze_utc_now(monkeypatch, T1)
+    service = _make_service(db_session)
+    note_a = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Milch kaufen",
+            body="Vollmilch",
+            labels=["Einkauf"],
+        )
+    )
+    _freeze_utc_now(monkeypatch, T2)
+    note_b = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Milch bestellen",
+            body="Büro",
+            labels=["Arbeit"],
+        )
+    )
+    _freeze_utc_now(monkeypatch, T3)
+    note_c = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Brot kaufen",
+            body="Roggen",
+            labels=["Einkauf"],
+        )
+    )
+
+    # q filter alone preserves updated_at DESC ordering.
+    assert [note.id for note in service.list_notes(q="Milch")] == [note_b.id, note_a.id]
+    # label filter alone preserves updated_at DESC ordering.
+    assert [note.id for note in service.list_notes(label="Einkauf")] == [note_c.id, note_a.id]
+    # Combined q and label returns only the matching intersection.
+    assert [note.id for note in service.list_notes(q="Milch", label="Einkauf")] == [note_a.id]
+    # Surrounding whitespace around non-blank filters is trimmed.
+    assert [note.id for note in service.list_notes(q="  Milch  ", label="  Einkauf  ")] == [
+        note_a.id
+    ]
+    # Non-matching combination returns an empty list.
+    assert service.list_notes(q="Brot", label="Arbeit") == []
+
+
+def test_list_notes_whitespace_only_filters_return_all_notes(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _freeze_utc_now(monkeypatch, T1)
+    service = _make_service(db_session)
+    note_a = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Milch kaufen",
+            labels=["Einkauf"],
+        )
+    )
+    _freeze_utc_now(monkeypatch, T2)
+    note_b = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Meeting",
+            labels=["Arbeit"],
+        )
+    )
+
+    expected_ids = [note_b.id, note_a.id]
+    # Blank / whitespace-only inputs return all notes in updated_at DESC order.
+    assert [note.id for note in service.list_notes(q="   ", label="  ")] == expected_ids
+    assert [note.id for note in service.list_notes(q="", label="")] == expected_ids
+    assert [note.id for note in service.list_notes(q=" \t\n ", label=None)] == expected_ids
+    assert [note.id for note in service.list_notes(q=None, label=" \t ")] == expected_ids
+
+    # One blank filter does not interfere with the other active filter.
+    assert [note.id for note in service.list_notes(q="   ", label="Einkauf")] == [note_a.id]
+    assert [note.id for note in service.list_notes(q="Milch", label="   ")] == [note_a.id]
+
+
+def test_list_notes_normalizes_and_forwards_filters_to_repository(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = NoteRepository(db_session)
+    service = NoteService(repo)
+
+    captured: list[tuple[str | None, str | None]] = []
+
+    def fake_list_notes(*, q: str | None = None, label: str | None = None) -> list[Note]:
+        captured.append((q, label))
+        return []
+
+    monkeypatch.setattr(repo, "list_notes", fake_list_notes)
+
+    service.list_notes()
+    service.list_notes(q="   ", label=" \t ")
+    service.list_notes(q="", label="")
+    service.list_notes(q="  Milch  ", label="  Einkauf  ")
+    service.list_notes(q="  Milch ", label="   ")
+    service.list_notes(q="   ", label=" Einkauf ")
+
+    assert captured == [
+        (None, None),
+        (None, None),
+        (None, None),
+        ("Milch", "Einkauf"),
+        ("Milch", None),
+        (None, "Einkauf"),
+    ]
