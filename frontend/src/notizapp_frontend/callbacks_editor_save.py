@@ -12,6 +12,7 @@ from dash import ALL, Dash, Input, Output, State, no_update
 from dash.exceptions import PreventUpdate
 
 from notizapp_frontend.api_client import NotizappClient
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR
 from notizapp_frontend.components import BACKEND_UNREACHABLE_TEXT
 from notizapp_frontend.draft_helpers import (
     EMPTY_NOTE_ERROR,
@@ -68,6 +69,8 @@ def save_editor_action(
     texts: list[str | None],
     checks: list[bool | None],
     refresh_count: int,
+    color: str | None = None,
+    labels: list[str] | None = None,
 ) -> tuple[Any, bool, str, Any, Any]:
     """Validate and persist the editor modal draft; return Dash callback output values.
 
@@ -80,6 +83,13 @@ def save_editor_action(
     ``BackendUnavailableError`` keep the modal open with a German inline alert;
     ``NoteNotFoundError`` closes the modal, sets the stale-note error, and bumps
     the refresh trigger so the list reloads.
+
+    ``color`` and ``labels`` carry the optional note metadata selected in the editor
+    modal. Whenever either argument is not ``None``, ``color`` (trimmed, falling back
+    to :data:`DEFAULT_NOTE_COLOR` when blank) and ``labels`` (defaulting to ``[]`` so
+    an empty list clears existing labels) are forwarded to the client call. When both
+    are ``None``, the client is called without ``color``/``labels`` kwargs to preserve
+    backwards compatibility with existing callers.
     """
     synced_items = sync_draft_inputs(draft_items, texts, checks)
 
@@ -103,14 +113,47 @@ def save_editor_action(
         items = None
         note_body = str(payload.get("body") or "")
 
+    has_meta = color is not None or labels is not None
+    normalized_color: str = (
+        color.strip() if isinstance(color, str) and color.strip() else DEFAULT_NOTE_COLOR
+    )
+    normalized_labels: list[str] = list(labels) if labels is not None else []
+
     try:
         if mode == "create":
-            client.create_note(note_type, normalized_title, body=note_body, items=items)
+            if has_meta:
+                client.create_note(
+                    note_type,
+                    normalized_title,
+                    body=note_body,
+                    items=items,
+                    color=normalized_color,
+                    labels=normalized_labels,
+                )
+            else:
+                client.create_note(note_type, normalized_title, body=note_body, items=items)
         elif mode == "edit":
             if note_id is None:
                 raise NoteNotFoundError(STALE_NOTE_ERROR)
             if note_type == "checklist":
-                client.update_note(str(note_id), title=normalized_title, items=items)
+                if has_meta:
+                    client.update_note(
+                        str(note_id),
+                        title=normalized_title,
+                        items=items,
+                        color=normalized_color,
+                        labels=normalized_labels,
+                    )
+                else:
+                    client.update_note(str(note_id), title=normalized_title, items=items)
+            elif has_meta:
+                client.update_note(
+                    str(note_id),
+                    title=normalized_title,
+                    body=note_body,
+                    color=normalized_color,
+                    labels=normalized_labels,
+                )
             else:
                 client.update_note(str(note_id), title=normalized_title, body=note_body)
         else:
@@ -143,6 +186,8 @@ def register_editor_save_callback(app: Dash, client: NotizappClient) -> None:
         State({"type": "draft-item-text", "index": ALL}, "value"),
         State({"type": "draft-item-check", "index": ALL}, "value"),
         State("refresh-trigger", "data"),
+        State("editor-color-input", "value"),
+        State("draft-labels-store", "data"),
         prevent_initial_call=True,
     )
     def _editor_save(
@@ -154,6 +199,8 @@ def register_editor_save_callback(app: Dash, client: NotizappClient) -> None:
         texts: list[str | None] | None,
         checks: list[bool | None] | None,
         refresh_count: int | None,
+        color: str | None = None,
+        draft_labels: list[str] | None = None,
     ) -> tuple[Any, bool, str, Any, Any]:
         if not n_clicks or not modal_state:
             raise PreventUpdate
@@ -166,4 +213,6 @@ def register_editor_save_callback(app: Dash, client: NotizappClient) -> None:
             texts if isinstance(texts, list) else [],
             checks if isinstance(checks, list) else [],
             refresh_count if isinstance(refresh_count, int) else 0,
+            color=color,
+            labels=list(draft_labels) if draft_labels is not None else None,
         )

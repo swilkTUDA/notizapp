@@ -11,6 +11,7 @@ from notizapp_frontend.callbacks_editor_save import (
     register_editor_save_callback,
     save_editor_action,
 )
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR
 from notizapp_frontend.components import BACKEND_UNREACHABLE_TEXT
 from notizapp_frontend.draft_helpers import EMPTY_NOTE_ERROR, STALE_NOTE_ERROR
 from notizapp_frontend.layout import build_layout
@@ -58,10 +59,20 @@ class _FakeClient(NotizappClient):
         title: str,
         body: str | None = None,
         items: list[dict[str, Any]] | None = None,
+        color: Any = _UNSET,
+        labels: Any = _UNSET,
     ) -> NoteDTO:
-        self.create_calls.append(
-            {"note_type": note_type, "title": title, "body": body, "items": items}
-        )
+        call: dict[str, Any] = {
+            "note_type": note_type,
+            "title": title,
+            "body": body,
+            "items": items,
+        }
+        if color is not _UNSET:
+            call["color"] = color
+        if labels is not _UNSET:
+            call["labels"] = labels
+        self.create_calls.append(call)
         if self._create_error is not None:
             raise self._create_error
         return _note_dto()
@@ -72,8 +83,20 @@ class _FakeClient(NotizappClient):
         title: str | None = None,
         body: Any = _UNSET,
         items: list[dict[str, Any]] | None = None,
+        color: Any = _UNSET,
+        labels: Any = _UNSET,
     ) -> NoteDTO:
-        self.update_calls.append({"note_id": note_id, "title": title, "body": body, "items": items})
+        call: dict[str, Any] = {
+            "note_id": note_id,
+            "title": title,
+            "body": body,
+            "items": items,
+        }
+        if color is not _UNSET:
+            call["color"] = color
+        if labels is not _UNSET:
+            call["labels"] = labels
+        self.update_calls.append(call)
         if self._update_error is not None:
             raise self._update_error
         return _note_dto()
@@ -292,6 +315,8 @@ def test_register_editor_save_callback_wires_outputs_and_guards_unclicked() -> N
     assert any("draft-item-text" in pair[0] for pair in state_pairs)
     assert any("draft-item-check" in pair[0] for pair in state_pairs)
     assert ("refresh-trigger", "data") in state_pairs
+    assert ("editor-color-input", "value") in state_pairs
+    assert ("draft-labels-store", "data") in state_pairs
 
     save_spec = next(
         spec
@@ -308,3 +333,299 @@ def test_register_editor_save_callback_wires_outputs_and_guards_unclicked() -> N
         callback_fn(0, valid_state, None, None, None, None, None, None)
     with pytest.raises(PreventUpdate):
         callback_fn(1, None, None, None, None, None, None, None)
+
+
+def test_save_create_text_note_forwards_color_and_labels() -> None:
+    client = _FakeClient()
+
+    result = save_editor_action(
+        client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 2, color="pink", labels=["Idee"]
+    )
+
+    assert result == (False, False, "", 3, None)
+    assert client.create_calls == [
+        {
+            "note_type": "text",
+            "title": "Titel",
+            "body": "Inhalt",
+            "items": None,
+            "color": "pink",
+            "labels": ["Idee"],
+        }
+    ]
+    assert client.update_calls == []
+
+
+def test_save_create_checklist_note_forwards_color_and_labels() -> None:
+    client = _FakeClient()
+    modal_state = {"mode": "create", "note_type": "checklist", "note_id": None}
+    draft_items = [{"id": "item-1", "text": "Milch", "is_checked": False}]
+
+    result = save_editor_action(
+        client,
+        modal_state,
+        "Liste",
+        None,
+        draft_items,
+        ["Brot"],
+        [False],
+        0,
+        color="pink",
+        labels=["Idee"],
+    )
+
+    assert result == (False, False, "", 1, None)
+    assert client.create_calls == [
+        {
+            "note_type": "checklist",
+            "title": "Liste",
+            "body": None,
+            "items": [{"id": "item-1", "text": "Brot", "is_checked": False}],
+            "color": "pink",
+            "labels": ["Idee"],
+        }
+    ]
+
+
+def test_save_edit_text_note_forwards_color_and_labels() -> None:
+    client = _FakeClient()
+    modal_state = {"mode": "edit", "note_type": "text", "note_id": "note-9"}
+
+    result = save_editor_action(
+        client, modal_state, "Neu", "Neuer Inhalt", [], [], [], 5, color="pink", labels=["Idee"]
+    )
+
+    assert result == (False, False, "", 6, None)
+    assert client.update_calls == [
+        {
+            "note_id": "note-9",
+            "title": "Neu",
+            "body": "Neuer Inhalt",
+            "items": None,
+            "color": "pink",
+            "labels": ["Idee"],
+        }
+    ]
+    assert client.create_calls == []
+
+
+def test_save_edit_checklist_note_forwards_color_and_labels() -> None:
+    client = _FakeClient()
+    modal_state = {"mode": "edit", "note_type": "checklist", "note_id": "note-9"}
+    draft_items = [{"id": "item-1", "text": "Milch", "is_checked": False}]
+
+    result = save_editor_action(
+        client,
+        modal_state,
+        "Liste",
+        None,
+        draft_items,
+        ["Brot"],
+        [False],
+        3,
+        color="pink",
+        labels=["Idee"],
+    )
+
+    assert result == (False, False, "", 4, None)
+    assert client.update_calls == [
+        {
+            "note_id": "note-9",
+            "title": "Liste",
+            "body": _UNSET,
+            "items": [{"id": "item-1", "text": "Brot", "is_checked": False}],
+            "color": "pink",
+            "labels": ["Idee"],
+        }
+    ]
+
+
+def test_save_defaults_missing_or_blank_color_when_labels_provided() -> None:
+    client = _FakeClient()
+
+    save_editor_action(
+        client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 0, color=None, labels=["Idee"]
+    )
+    save_editor_action(
+        client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 0, color="   ", labels=["Idee"]
+    )
+
+    assert client.create_calls == [
+        {
+            "note_type": "text",
+            "title": "Titel",
+            "body": "Inhalt",
+            "items": None,
+            "color": DEFAULT_NOTE_COLOR,
+            "labels": ["Idee"],
+        },
+        {
+            "note_type": "text",
+            "title": "Titel",
+            "body": "Inhalt",
+            "items": None,
+            "color": DEFAULT_NOTE_COLOR,
+            "labels": ["Idee"],
+        },
+    ]
+
+
+def test_save_defaults_missing_labels_to_empty_list_when_color_provided() -> None:
+    client = _FakeClient()
+
+    save_editor_action(
+        client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 0, color="pink", labels=None
+    )
+
+    assert client.create_calls == [
+        {
+            "note_type": "text",
+            "title": "Titel",
+            "body": "Inhalt",
+            "items": None,
+            "color": "pink",
+            "labels": [],
+        }
+    ]
+
+
+def test_save_edit_allows_clearing_labels_with_empty_list() -> None:
+    client = _FakeClient()
+    modal_state = {"mode": "edit", "note_type": "text", "note_id": "note-9"}
+
+    result = save_editor_action(
+        client,
+        modal_state,
+        "Neu",
+        "Neuer Inhalt",
+        [],
+        [],
+        [],
+        1,
+        color=DEFAULT_NOTE_COLOR,
+        labels=[],
+    )
+
+    assert result == (False, False, "", 2, None)
+    assert client.update_calls == [
+        {
+            "note_id": "note-9",
+            "title": "Neu",
+            "body": "Neuer Inhalt",
+            "items": None,
+            "color": DEFAULT_NOTE_COLOR,
+            "labels": [],
+        }
+    ]
+
+
+def test_save_empty_note_with_color_and_labels_still_rejected_inline() -> None:
+    client = _FakeClient()
+
+    result = save_editor_action(
+        client, _CREATE_MODAL, "", "   ", [], [], [], 0, color="pink", labels=["Idee"]
+    )
+
+    assert result == (True, True, EMPTY_NOTE_ERROR, no_update, no_update)
+    assert client.create_calls == []
+    assert client.update_calls == []
+
+
+def test_save_without_color_and_labels_preserves_compatibility_and_validation_error() -> None:
+    client = _FakeClient()
+
+    save_editor_action(client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 0)
+
+    assert client.create_calls == [
+        {"note_type": "text", "title": "Titel", "body": "Inhalt", "items": None}
+    ]
+
+    plain_error_client = _FakeClient(create_error=ApiValidationError("Ungültige Farbe."))
+    plain_result = save_editor_action(
+        plain_error_client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 0
+    )
+    assert plain_result == (True, True, "Ungültige Farbe.", no_update, no_update)
+    assert plain_error_client.create_calls == [
+        {"note_type": "text", "title": "Titel", "body": "Inhalt", "items": None}
+    ]
+
+    meta_error_client = _FakeClient(create_error=ApiValidationError("Ungültige Farbe."))
+    meta_result = save_editor_action(
+        meta_error_client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 0, color="neon"
+    )
+    assert meta_result == (True, True, "Ungültige Farbe.", no_update, no_update)
+    assert meta_error_client.create_calls == [
+        {
+            "note_type": "text",
+            "title": "Titel",
+            "body": "Inhalt",
+            "items": None,
+            "color": "neon",
+            "labels": [],
+        }
+    ]
+
+    blank_error_client = _FakeClient(create_error=ApiValidationError(""))
+    fallback_result = save_editor_action(
+        blank_error_client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 0, color="neon"
+    )
+    assert fallback_result == (
+        True,
+        True,
+        "Die Notiz konnte nicht gespeichert werden.",
+        no_update,
+        no_update,
+    )
+
+
+def test_register_editor_save_callback_wires_color_and_labels_states() -> None:
+    app = Dash(__name__)
+    app.layout = build_layout()
+
+    client = _FakeClient()
+    captured: dict[str, Any] = {}
+    original_callback = app.callback
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        def decorator(fn: Any) -> Any:
+            captured["fn"] = fn
+            return original_callback(*args, **kwargs)
+
+        return decorator
+
+    app.callback = spy
+    register_editor_save_callback(app, client)
+
+    save_entry = next(
+        entry
+        for entry in app.callback_map.values()
+        if any(str(item.get("id")) == "editor-save-btn" for item in entry["inputs"])
+    )
+
+    outputs = save_entry["output"]
+    output_list = outputs if isinstance(outputs, list) else [outputs]
+    output_pairs = [(str(item.component_id), str(item.component_property)) for item in output_list]
+    assert ("refresh-trigger", "data") in output_pairs
+
+    state_pairs = [(str(item.get("id")), str(item.get("property"))) for item in save_entry["state"]]
+    assert ("editor-color-input", "value") in state_pairs
+    assert ("draft-labels-store", "data") in state_pairs
+    assert ("refresh-trigger", "data") in state_pairs
+
+    callback_fn = captured["fn"]
+    valid_state = {"mode": "create", "note_type": "text", "note_id": None}
+    result = callback_fn(
+        1, valid_state, "Titel", "Inhalt", [], [], [], 4, color="pink", draft_labels=["Idee"]
+    )
+
+    assert result == (False, False, "", 5, None)
+    assert client.create_calls == [
+        {
+            "note_type": "text",
+            "title": "Titel",
+            "body": "Inhalt",
+            "items": None,
+            "color": "pink",
+            "labels": ["Idee"],
+        }
+    ]
