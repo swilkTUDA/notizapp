@@ -9,7 +9,8 @@ from sqlalchemy import Engine, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from notizapp_backend.models.note import ChecklistItem, Note, NoteType
+from notizapp_backend.models.label import Label, note_labels
+from notizapp_backend.models.note import ChecklistItem, Note, NoteColor, NoteType
 from notizapp_backend.repositories.note_repository import NoteRepository
 
 T1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=UTC)
@@ -290,3 +291,88 @@ def test_negative_position_raises_integrity_error(db_session: Session) -> None:
         db_session.flush()
     assert "ck_checklist_items_position" in str(exc_info.value)
     db_session.rollback()
+
+
+def test_note_color_enum_values() -> None:
+    assert [color.value for color in NoteColor] == ["default", "yellow", "green", "blue", "pink"]
+    assert NoteColor.DEFAULT == "default"
+    assert NoteColor.YELLOW == "yellow"
+    assert NoteColor.GREEN == "green"
+    assert NoteColor.BLUE == "blue"
+    assert NoteColor.PINK == "pink"
+
+
+def test_note_color_defaults_to_default_and_persists_valid_colors(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    default_note = Note(note_type=NoteType.TEXT, title="Default")
+    repo.add_note(default_note)
+    default_note_id = default_note.id
+    db_session.expunge_all()
+
+    fetched = repo.get_note(default_note_id)
+    assert fetched is not None
+    assert fetched.color == NoteColor.DEFAULT == "default"
+
+    for color in NoteColor:
+        note = Note(note_type=NoteType.TEXT, title=f"Color {color.value}", color=color)
+        repo.add_note(note)
+        note_id = note.id
+        db_session.expunge_all()
+        fetched = repo.get_note(note_id)
+        assert fetched is not None
+        assert fetched.color == color.value
+
+
+def test_note_color_rejects_invalid_value(db_session: Session) -> None:
+    db_session.add(Note(note_type=NoteType.TEXT, title="Invalid", color="purple"))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_note_labels_selectin_and_ordered_by_normalized_name(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    bravo = Label(name="Bravo", normalized_name="bravo")
+    alpha = Label(name="alpha", normalized_name="alpha")
+    charlie = Label(name="Charlie", normalized_name="charlie")
+    note = Note(note_type=NoteType.TEXT, title="Labeled", labels=[bravo, charlie, alpha])
+    db_session.add(note)
+    db_session.commit()
+    note_id = note.id
+    db_session.expunge_all()
+
+    fetched = repo.get_note(note_id)
+    db_session.expunge_all()
+    assert fetched is not None
+    assert [label.normalized_name for label in fetched.labels] == ["alpha", "bravo", "charlie"]
+
+    listed = repo.list_notes()
+    db_session.expunge_all()
+    assert [label.normalized_name for label in listed[0].labels] == ["alpha", "bravo", "charlie"]
+
+
+def test_delete_note_cleans_up_note_labels_and_preserves_labels(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    label_a = Label(name="Arbeit", normalized_name="arbeit")
+    label_b = Label(name="Privat", normalized_name="privat")
+    note = Note(note_type=NoteType.TEXT, title="Labeled", labels=[label_a, label_b])
+    db_session.add(note)
+    db_session.commit()
+    note_id = note.id
+    label_a_id = label_a.id
+    label_b_id = label_b.id
+    db_session.expunge_all()
+
+    links = db_session.execute(select(note_labels).where(note_labels.c.note_id == note_id)).all()
+    assert len(links) == 2
+
+    fetched = repo.get_note(note_id)
+    assert fetched is not None
+    repo.delete_note(fetched)
+
+    assert repo.get_note(note_id) is None
+    remaining_links = db_session.execute(
+        select(note_labels).where(note_labels.c.note_id == note_id)
+    ).all()
+    assert remaining_links == []
+    assert set(db_session.scalars(select(Label.id)).all()) == {label_a_id, label_b_id}
