@@ -6,6 +6,8 @@ import dash_bootstrap_components as dbc
 from dash import html
 from dash.development.base_component import Component
 
+from notizapp_frontend.colors import note_background_color
+
 __all__ = [
     "BACKEND_UNREACHABLE_TEXT",
     "EMPTY_STATE_TEXT",
@@ -82,6 +84,28 @@ def _render_checklist_body(note_id: Any, items: list[dict[str, Any]]) -> html.Di
     return html.Div(checkboxes, className="d-flex flex-column gap-1")
 
 
+def _extract_labels(note: dict[str, Any]) -> list[str]:
+    """Return non-empty string labels attached to a note in their original order."""
+    raw_labels = note.get("labels")
+    if not isinstance(raw_labels, list):
+        return []
+    return [label for label in raw_labels if isinstance(label, str) and label.strip()]
+
+
+def _render_label_badges(labels: list[str]) -> html.Div:
+    """Render note labels as Bootstrap pill badges."""
+    badges: list[Component] = [
+        dbc.Badge(
+            label,
+            color="secondary",
+            pill=True,
+            className="me-1 mb-1",
+        )
+        for label in labels
+    ]
+    return html.Div(badges, className="note-card-labels mt-2 d-flex flex-wrap")
+
+
 def render_note_card(note: dict[str, Any]) -> dbc.Col:
     """Render a single text or checklist note as a responsive card column."""
     note_id = note["id"]
@@ -99,6 +123,10 @@ def render_note_card(note: dict[str, Any]) -> dbc.Col:
             body_children.append(
                 html.P(raw_body, className="card-text mb-0", style={"whiteSpace": "pre-wrap"})
             )
+
+    labels = _extract_labels(note)
+    if labels:
+        body_children.append(_render_label_badges(labels))
 
     footer = dbc.CardFooter(
         html.Div(
@@ -123,9 +151,12 @@ def render_note_card(note: dict[str, Any]) -> dbc.Col:
         className="bg-transparent border-top-0 pt-0",
     )
 
+    raw_color = note.get("color")
+    card_color = raw_color if isinstance(raw_color, str) else None
     card = dbc.Card(
         [dbc.CardBody(body_children), footer],
         className="h-100 shadow-sm w-100",
+        style={"backgroundColor": note_background_color(card_color)},
     )
     return dbc.Col(card, xs=12, sm=6, lg=4, className="d-flex")
 

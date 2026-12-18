@@ -3,6 +3,7 @@
 from typing import Any
 
 import dash_bootstrap_components as dbc
+import pytest
 from dash import html
 
 from notizapp_frontend.components import (
@@ -43,6 +44,27 @@ def _ids_of_type(tree: list[Any], id_type: str) -> list[Any]:
 def _button_labels(tree: list[Any]) -> list[Any]:
     """Collect the labels of every dbc.Button in the tree."""
     return [component.children for component in tree if isinstance(component, dbc.Button)]
+
+
+def _get_card(column: dbc.Col) -> dbc.Card:
+    """Return the single note card rendered inside a column."""
+    cards: list[dbc.Card] = [
+        component for component in _walk_components(column) if isinstance(component, dbc.Card)
+    ]
+    assert len(cards) == 1
+    return cards[0]
+
+
+def _get_card_body(tree: list[Any]) -> dbc.CardBody:
+    """Return the single card body rendered inside a column tree."""
+    bodies: list[dbc.CardBody] = [
+        component for component in tree if isinstance(component, dbc.CardBody)
+    ]
+    assert len(bodies) == 1
+    return bodies[0]
+
+
+_LABELS_MISSING = object()
 
 
 def _text_note() -> dict[str, Any]:
@@ -210,3 +232,95 @@ def test_render_notes_grid_multiple_notes() -> None:
     labels = _button_labels(tree)
     assert labels.count("Bearbeiten") == 2
     assert labels.count("Löschen") == 2
+
+
+@pytest.mark.parametrize(
+    ("color_key", "expected_hex"),
+    [
+        ("default", "#ffffff"),
+        ("yellow", "#fff9c4"),
+        ("green", "#dcedc8"),
+        ("blue", "#bbdefb"),
+        ("pink", "#f8bbd0"),
+    ],
+)
+def test_render_note_card_applies_palette_background_color(
+    color_key: str, expected_hex: str
+) -> None:
+    column = render_note_card(_text_note() | {"color": color_key})
+    card = _get_card(column)
+    assert card.style == {"backgroundColor": expected_hex}
+
+
+def test_render_note_card_defaults_background_color_when_missing_or_invalid() -> None:
+    missing_color_note = _text_note()
+    card = _get_card(render_note_card(missing_color_note))
+    assert card.style == {"backgroundColor": "#ffffff"}
+
+    invalid_colors: list[Any] = [None, "unknown", 123, ["yellow"]]
+    for invalid_color in invalid_colors:
+        column = render_note_card(_text_note() | {"color": invalid_color})
+        card = _get_card(column)
+        assert card.style == {"backgroundColor": "#ffffff"}
+
+
+def test_render_note_card_renders_label_badges() -> None:
+    text_note = _text_note() | {"labels": ["Arbeit", "Dringend"]}
+    checklist_note = _checklist_note() | {"color": "yellow", "labels": ["Einkauf"]}
+
+    cases: list[tuple[dict[str, Any], str, list[str]]] = [
+        (text_note, "#ffffff", ["Arbeit", "Dringend"]),
+        (checklist_note, "#fff9c4", ["Einkauf"]),
+    ]
+    for note, expected_background, expected_labels in cases:
+        column = render_note_card(note)
+        tree = _walk_components(column)
+
+        card_body = _get_card_body(tree)
+        wrapper_divs: list[html.Div] = [
+            child
+            for child in card_body.children
+            if isinstance(child, html.Div) and "note-card-labels" in (child.className or "")
+        ]
+        assert len(wrapper_divs) == 1
+
+        badges: list[dbc.Badge] = [
+            child for child in wrapper_divs[0].children if isinstance(child, dbc.Badge)
+        ]
+        assert [badge.children for badge in badges] == expected_labels
+        for badge in badges:
+            assert badge.color == "secondary"
+            assert badge.pill is True
+            assert badge.className == "me-1 mb-1"
+
+        assert _get_card(column).style == {"backgroundColor": expected_background}
+
+
+@pytest.mark.parametrize(
+    "labels_variant",
+    [
+        pytest.param(_LABELS_MISSING, id="missing-key"),
+        pytest.param([], id="empty-list"),
+        pytest.param(None, id="none"),
+        pytest.param(["", "   "], id="blank-only"),
+    ],
+)
+def test_render_note_card_omits_label_container_when_labels_empty_or_missing(
+    labels_variant: object,
+) -> None:
+    note = _text_note()
+    if labels_variant is not _LABELS_MISSING:
+        note["labels"] = labels_variant
+
+    column = render_note_card(note)
+    tree = _walk_components(column)
+
+    assert not [component for component in tree if isinstance(component, dbc.Badge)]
+    assert not [
+        component
+        for component in tree
+        if isinstance(component, html.Div) and "note-card-labels" in (component.className or "")
+    ]
+
+    card_body = _get_card_body(tree)
+    assert not [child for child in card_body.children if isinstance(child, html.Div)]
