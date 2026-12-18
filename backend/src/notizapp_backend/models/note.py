@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from notizapp_backend.core.database import Base
+from notizapp_backend.models.label import Label, note_labels
 
 
 def _utcnow() -> datetime:
@@ -32,12 +33,26 @@ class NoteType(StrEnum):
     CHECKLIST = "checklist"
 
 
+class NoteColor(StrEnum):
+    """Allowed background colors for a note (see ADR-0004)."""
+
+    DEFAULT = "default"
+    YELLOW = "yellow"
+    GREEN = "green"
+    BLUE = "blue"
+    PINK = "pink"
+
+
 class Note(Base):
     """A single note, either plain text or a checklist."""
 
     __tablename__ = "notes"
     __table_args__ = (
         CheckConstraint("note_type IN ('text', 'checklist')", name="ck_notes_note_type"),
+        CheckConstraint(
+            "color IN ('default', 'yellow', 'green', 'blue', 'pink')",
+            name="ck_notes_color",
+        ),
         Index("ix_notes_updated_at", "updated_at"),
     )
 
@@ -45,6 +60,12 @@ class Note(Base):
     note_type: Mapped[str] = mapped_column(String(20))
     title: Mapped[str] = mapped_column(String(200), default="", server_default="")
     body: Mapped[str | None] = mapped_column(Text)
+    color: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="default",
+        server_default="default",
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
@@ -56,6 +77,12 @@ class Note(Base):
         cascade="all, delete-orphan",
         passive_deletes=False,
         order_by="ChecklistItem.position, ChecklistItem.id",
+    )
+    labels: Mapped[list[Label]] = relationship(
+        "Label",
+        secondary=note_labels,
+        lazy="selectin",
+        order_by="Label.normalized_name",
     )
 
 
