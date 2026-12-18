@@ -1,4 +1,4 @@
-"""Tests for frontend DTOs and typed HTTP exceptions (issue #14)."""
+"""Tests for frontend DTOs and typed HTTP exceptions (issues #14 and #76)."""
 
 import ast
 import dataclasses
@@ -26,6 +26,8 @@ VALID_TEXT_NOTE: dict[str, Any] = {
     "items": [],
     "created_at": "2026-01-01T00:00:00Z",
     "updated_at": "2026-01-02T00:00:00Z",
+    "color": "default",
+    "labels": [],
 }
 
 VALID_ITEM: dict[str, Any] = {
@@ -56,6 +58,8 @@ VALID_CHECKLIST_NOTE: dict[str, Any] = {
     ],
     "created_at": "2026-01-01T00:00:00Z",
     "updated_at": "2026-01-03T00:00:00Z",
+    "color": "default",
+    "labels": [],
 }
 
 
@@ -118,6 +122,64 @@ def test_note_dto_defaults_missing_optional_body_and_items() -> None:
     dto = NoteDTO.from_dict(payload)
     assert dto.body is None
     assert dto.items == ()
+
+
+def test_note_dto_defaults_color_and_labels_when_constructed_or_parsed_without_them() -> None:
+    payload = {
+        key: value for key, value in VALID_TEXT_NOTE.items() if key not in ("color", "labels")
+    }
+    parsed = NoteDTO.from_dict(payload)
+    assert parsed.color == "default"
+    assert parsed.labels == []
+
+    constructed = NoteDTO(
+        id="note-4",
+        note_type="text",
+        title="Ohne Farbe",
+        body=None,
+        items=(),
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    assert constructed.color == "default"
+    assert constructed.labels == []
+
+
+def test_note_dto_round_trip_preserves_explicit_color_and_labels() -> None:
+    payload = {**VALID_TEXT_NOTE, "color": "green", "labels": ["Arbeit", "Privat"]}
+    dto = NoteDTO.from_dict(payload)
+    assert dto.color == "green"
+    assert dto.labels == ["Arbeit", "Privat"]
+
+    serialized = dto.to_dict()
+    assert serialized["color"] == "green"
+    assert serialized["labels"] == ["Arbeit", "Privat"]
+
+    json_round_tripped = json.loads(json.dumps(serialized))
+    assert json_round_tripped == serialized
+    assert NoteDTO.from_dict(serialized) == dto
+    assert NoteDTO.from_dict(json_round_tripped) == dto
+
+
+@pytest.mark.parametrize("color", [123, True, [], {}])
+def test_note_dto_from_dict_rejects_invalid_color(color: Any) -> None:
+    payload = {**VALID_TEXT_NOTE, "color": color}
+    with pytest.raises(TypeError):
+        NoteDTO.from_dict(payload)
+
+
+@pytest.mark.parametrize("labels", ["rot", 5, {"name": "Arbeit"}])
+def test_note_dto_from_dict_rejects_invalid_labels(labels: Any) -> None:
+    payload = {**VALID_TEXT_NOTE, "labels": labels}
+    with pytest.raises(TypeError):
+        NoteDTO.from_dict(payload)
+
+
+@pytest.mark.parametrize("labels", [["ok", 123], [None], [True], [["nested"]]])
+def test_note_dto_from_dict_rejects_non_str_label_elements(labels: Any) -> None:
+    payload = {**VALID_TEXT_NOTE, "labels": labels}
+    with pytest.raises(TypeError):
+        NoteDTO.from_dict(payload)
 
 
 def test_note_dto_is_frozen_and_hashable() -> None:
