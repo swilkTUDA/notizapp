@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from notizapp_backend.models.note import NoteColor
 from notizapp_backend.services import note_service as note_service_module
 
 EXPECTED_NOTE_KEYS = {
@@ -20,6 +21,8 @@ EXPECTED_NOTE_KEYS = {
     "updated_at",
     "color",
 }
+
+NON_DEFAULT_COLORS = [c.value for c in NoteColor if c.value != "default"]
 
 
 def _install_advancing_clock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -238,3 +241,120 @@ def test_unknown_note_id_returns_404(client: TestClient) -> None:
     missing_delete = client.delete(f"/api/v1/notes/{missing_id}")
     assert missing_delete.status_code == HTTPStatus.NOT_FOUND
     assert "detail" in missing_delete.json()
+
+
+def test_create_note_without_color_defaults_to_default(client: TestClient) -> None:
+    response = client.post("/api/v1/notes", json={"note_type": "text", "title": "Ohne Farbe"})
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()["color"] == "default"
+
+    get_response = client.get(f"/api/v1/notes/{response.json()['id']}")
+    assert get_response.status_code == HTTPStatus.OK
+    assert get_response.json()["color"] == "default"
+
+
+def test_create_note_with_explicit_color_persists(client: TestClient) -> None:
+    color = NON_DEFAULT_COLORS[0]
+    response = client.post(
+        "/api/v1/notes",
+        json={"note_type": "text", "title": "Bunt", "color": color},
+    )
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()["color"] == color
+
+    note_id = response.json()["id"]
+    get_response = client.get(f"/api/v1/notes/{note_id}")
+    assert get_response.status_code == HTTPStatus.OK
+    assert get_response.json()["color"] == color
+
+    listing = client.get("/api/v1/notes")
+    assert listing.status_code == HTTPStatus.OK
+    assert [note["id"] for note in listing.json()] == [note_id]
+    assert listing.json()[0]["color"] == color
+
+
+def test_create_checklist_note_with_explicit_color_persists(client: TestClient) -> None:
+    response = client.post(
+        "/api/v1/notes",
+        json={
+            "note_type": "checklist",
+            "title": "Liste",
+            "items": [{"text": "Milch"}],
+            "color": NON_DEFAULT_COLORS[0],
+        },
+    )
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()["color"] == NON_DEFAULT_COLORS[0]
+
+    get_response = client.get(f"/api/v1/notes/{response.json()['id']}")
+    assert get_response.status_code == HTTPStatus.OK
+    assert get_response.json()["color"] == NON_DEFAULT_COLORS[0]
+
+
+def test_patch_note_updates_color(client: TestClient) -> None:
+    start = NON_DEFAULT_COLORS[0]
+    target = NON_DEFAULT_COLORS[-1] if NON_DEFAULT_COLORS[-1] != start else "default"
+
+    created = client.post(
+        "/api/v1/notes",
+        json={"note_type": "text", "title": "Farbe", "color": start},
+    )
+    assert created.status_code == HTTPStatus.CREATED
+    note_id = created.json()["id"]
+
+    patched = client.patch(f"/api/v1/notes/{note_id}", json={"color": target})
+    assert patched.status_code == HTTPStatus.OK
+    assert patched.json()["color"] == target
+    assert patched.json()["title"] == "Farbe"
+
+    get_response = client.get(f"/api/v1/notes/{note_id}")
+    assert get_response.status_code == HTTPStatus.OK
+    assert get_response.json()["color"] == target
+
+
+def test_patch_note_without_color_preserves_color(client: TestClient) -> None:
+    color = NON_DEFAULT_COLORS[0]
+    created = client.post(
+        "/api/v1/notes",
+        json={"note_type": "text", "title": "Erhaltung", "body": "Alt", "color": color},
+    )
+    assert created.status_code == HTTPStatus.CREATED
+    note_id = created.json()["id"]
+
+    patched = client.patch(f"/api/v1/notes/{note_id}", json={"body": "Neu"})
+    assert patched.status_code == HTTPStatus.OK
+    assert patched.json()["color"] == color
+    assert patched.json()["body"] == "Neu"
+
+    get_response = client.get(f"/api/v1/notes/{note_id}")
+    assert get_response.status_code == HTTPStatus.OK
+    assert get_response.json()["color"] == color
+
+
+def test_create_note_with_invalid_color_returns_422(client: TestClient) -> None:
+    response = client.post(
+        "/api/v1/notes",
+        json={"note_type": "text", "title": "X", "color": "orange"},
+    )
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+
+    listing = client.get("/api/v1/notes")
+    assert listing.status_code == HTTPStatus.OK
+    assert listing.json() == []
+
+
+def test_patch_note_with_invalid_color_returns_422(client: TestClient) -> None:
+    color = NON_DEFAULT_COLORS[0]
+    created = client.post(
+        "/api/v1/notes",
+        json={"note_type": "text", "title": "Ungültig", "color": color},
+    )
+    assert created.status_code == HTTPStatus.CREATED
+    note_id = created.json()["id"]
+
+    patched = client.patch(f"/api/v1/notes/{note_id}", json={"color": "orange"})
+    assert patched.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+
+    get_response = client.get(f"/api/v1/notes/{note_id}")
+    assert get_response.status_code == HTTPStatus.OK
+    assert get_response.json()["color"] == color
