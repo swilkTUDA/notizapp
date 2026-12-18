@@ -8,6 +8,7 @@ from typing import Any
 from dash import ALL, Dash, Input, Output, State, ctx
 from dash.exceptions import PreventUpdate
 
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR
 from notizapp_frontend.draft_helpers import add_draft_item
 
 VISIBLE_STYLE: dict[str, str] = {"display": "block"}
@@ -29,6 +30,25 @@ type EditorOpenState = tuple[
     dict[str, str],
     dict[str, str],
     bool,
+    str,
+]
+
+type EditorMetaState = tuple[str, list[str], str, str]
+
+type EditorOpenCallbackOutput = tuple[
+    bool,
+    str,
+    dict[str, Any],
+    str,
+    str,
+    list[dict[str, Any]],
+    dict[str, str],
+    dict[str, str],
+    bool,
+    str,
+    str,
+    list[str],
+    str,
     str,
 ]
 
@@ -204,6 +224,34 @@ def build_editor_open_state(
     raise PreventUpdate
 
 
+def build_editor_meta_state(note: dict[str, Any] | None) -> EditorMetaState:
+    """Compute color and draft label editor state for create/cancel (None) or edit.
+
+    Returns ``(color, labels, label_input, label_feedback)``. Always returns a
+    fresh ``labels`` list so callers never alias ``note["labels"]``.
+    """
+    if note is None:
+        return (DEFAULT_NOTE_COLOR, [], "", "")
+
+    raw_color = note.get("color")
+    color = (
+        raw_color.strip()
+        if isinstance(raw_color, str) and raw_color.strip()
+        else DEFAULT_NOTE_COLOR
+    )
+
+    raw_labels = note.get("labels")
+    labels: list[str] = []
+    if isinstance(raw_labels, list):
+        for raw_label in raw_labels:
+            if isinstance(raw_label, str):
+                cleaned = raw_label.strip()
+                if cleaned:
+                    labels.append(cleaned)
+
+    return (color, labels, "", "")
+
+
 def register_editor_open_callback(app: Dash) -> None:
     """Register the callback that opens, populates, and cancels the editor modal."""
 
@@ -218,6 +266,10 @@ def register_editor_open_callback(app: Dash) -> None:
         Output("editor-checklist-wrapper", "style"),
         Output("editor-error-alert", "is_open", allow_duplicate=True),
         Output("editor-error-alert", "children", allow_duplicate=True),
+        Output("editor-color-input", "value", allow_duplicate=True),
+        Output("draft-labels-store", "data", allow_duplicate=True),
+        Output("editor-label-input", "value", allow_duplicate=True),
+        Output("editor-label-feedback", "children", allow_duplicate=True),
         Input("new-text-note-btn", "n_clicks"),
         Input("new-checklist-btn", "n_clicks"),
         Input({"type": "edit-note-btn", "note_id": ALL}, "n_clicks"),
@@ -231,7 +283,43 @@ def register_editor_open_callback(app: Dash) -> None:
         _edit_clicks: list[int | None],
         _cancel_clicks: int | None,
         notes: list[dict[str, Any]] | None,
-    ) -> EditorOpenState:
+    ) -> EditorOpenCallbackOutput:
         if not _has_positive_click(ctx.triggered, ctx.triggered_id):
             raise PreventUpdate
-        return build_editor_open_state(ctx.triggered_id, notes or [])
+        notes_list: list[dict[str, Any]] = notes if isinstance(notes, list) else []
+        triggered_id = ctx.triggered_id
+        open_state = build_editor_open_state(triggered_id, notes_list)
+
+        note: dict[str, Any] | None = None
+        if isinstance(triggered_id, dict) and triggered_id.get("type") == "edit-note-btn":
+            note = _find_note_by_id(notes_list, triggered_id.get("note_id"))
+        color, draft_labels, label_input, label_feedback = build_editor_meta_state(note)
+
+        (
+            is_open,
+            modal_title,
+            modal_store,
+            title_value,
+            body_value,
+            draft_items,
+            body_style,
+            checklist_style,
+            error_open,
+            error_message,
+        ) = open_state
+        return (
+            is_open,
+            modal_title,
+            modal_store,
+            title_value,
+            body_value,
+            draft_items,
+            body_style,
+            checklist_style,
+            error_open,
+            error_message,
+            color,
+            draft_labels,
+            label_input,
+            label_feedback,
+        )

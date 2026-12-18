@@ -1,6 +1,7 @@
 """Tests for the editor modal open/populate/cancel callback (issue #24)."""
 
 import json
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,9 +13,11 @@ from notizapp_frontend import callbacks_editor_open
 from notizapp_frontend.callbacks_editor_open import (
     HIDDEN_STYLE,
     VISIBLE_STYLE,
+    build_editor_meta_state,
     build_editor_open_state,
     register_editor_open_callback,
 )
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR
 from notizapp_frontend.draft_helpers import add_draft_item
 from notizapp_frontend.layout import build_layout
 
@@ -86,6 +89,22 @@ CANCELLED_STATE: tuple[Any, ...] = (
 
 def _ctx(triggered: Any, triggered_id: Any) -> SimpleNamespace:
     return SimpleNamespace(triggered=triggered, triggered_id=triggered_id)
+
+
+def _iter_components(node: Any) -> Iterator[Any]:
+    if node is None or isinstance(node, (str, int, float, bool)):
+        return
+    yield node
+    children = getattr(node, "children", None)
+    if children is None:
+        return
+    if isinstance(children, (list, tuple)):
+        for child in children:
+            yield from _iter_components(child)
+    elif isinstance(children, (str, int, float, bool)):
+        return
+    else:
+        yield from _iter_components(children)
 
 
 def test_new_text_note_state() -> None:
@@ -287,8 +306,8 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
     )
 
     outputs = entry["output"] if isinstance(entry["output"], list) else [entry["output"]]
-    assert len(outputs) == 10
-    assert {(out.component_id, out.component_property) for out in outputs} == {
+    assert len(outputs) == 14
+    assert [(out.component_id, out.component_property) for out in outputs] == [
         ("editor-modal", "is_open"),
         ("editor-modal-title", "children"),
         ("editor-modal-store", "data"),
@@ -299,7 +318,11 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
         ("editor-checklist-wrapper", "style"),
         ("editor-error-alert", "is_open"),
         ("editor-error-alert", "children"),
-    }
+        ("editor-color-input", "value"),
+        ("draft-labels-store", "data"),
+        ("editor-label-input", "value"),
+        ("editor-label-feedback", "children"),
+    ]
     assert {
         (out.component_id, out.component_property) for out in outputs if out.allow_duplicate is True
     } == {
@@ -308,6 +331,10 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
         ("draft-items-store", "data"),
         ("editor-error-alert", "is_open"),
         ("editor-error-alert", "children"),
+        ("editor-color-input", "value"),
+        ("draft-labels-store", "data"),
+        ("editor-label-input", "value"),
+        ("editor-label-feedback", "children"),
     }
 
     inputs = entry["inputs"]
@@ -377,11 +404,159 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
         "ctx",
         _ctx([{"prop_id": "new-text-note-btn.n_clicks", "value": 1}], "new-text-note-btn"),
     )
-    assert handler(1, None, [], None, None) == NEW_TEXT_STATE
+    assert handler(1, None, [], None, None) == (*NEW_TEXT_STATE, "default", [], "", "")
 
     monkeypatch.setattr(
         callbacks_editor_open,
         "ctx",
         _ctx([{"prop_id": "editor-cancel-btn.n_clicks", "value": 2}], "editor-cancel-btn"),
     )
-    assert handler(None, None, [], 2, NOTES) == CANCELLED_STATE
+    assert handler(None, None, [], 2, NOTES) == (*CANCELLED_STATE, "default", [], "", "")
+
+
+META_DEFAULTS: tuple[Any, ...] = ("default", [], "", "")
+
+
+def _register_handler(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Register the editor-open callback and return its raw handler function."""
+    app = Dash(__name__)
+    app.layout = build_layout()
+    register_editor_open_callback(app)
+    entry = next(
+        item
+        for item in app.callback_map.values()
+        if any(inp["id"] == "new-text-note-btn" for inp in item["inputs"])
+    )
+    registered = entry["callback"]
+    return getattr(registered, "__wrapped__", registered)
+
+
+def test_build_editor_meta_state_none() -> None:
+    assert build_editor_meta_state(None) == ("default", [], "", "")
+    assert build_editor_meta_state(None) == (DEFAULT_NOTE_COLOR, [], "", "")
+
+
+def test_build_editor_meta_state_colored_and_labeled_note_no_aliasing() -> None:
+    note: dict[str, Any] = {"color": "blue", "labels": ["Arbeit", "Privat"]}
+
+    color, labels, label_input, label_feedback = build_editor_meta_state(note)
+
+    assert color == "blue"
+    assert labels == ["Arbeit", "Privat"]
+    assert (label_input, label_feedback) == ("", "")
+
+    # The returned list is a fresh copy; mutating it must not touch the note.
+    labels.append("Zusatz")
+    assert note["labels"] == ["Arbeit", "Privat"]
+
+
+def test_build_editor_meta_state_missing_and_invalid_fields() -> None:
+    assert build_editor_meta_state({}) == ("default", [], "", "")
+    assert build_editor_meta_state({"color": None, "labels": None}) == ("default", [], "", "")
+    assert build_editor_meta_state({"color": "   ", "labels": "invalid"}) == (
+        "default",
+        [],
+        "",
+        "",
+    )
+    assert build_editor_meta_state(
+        {"color": 123, "labels": ["Arbeit", None, 42, "  ", "Privat"]}
+    ) == ("default", ["Arbeit", "Privat"], "", "")
+
+
+def test_callback_open_create_mode_initializes_meta_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handler = _register_handler(monkeypatch)
+
+    monkeypatch.setattr(
+        callbacks_editor_open,
+        "ctx",
+        _ctx([{"prop_id": "new-text-note-btn.n_clicks", "value": 1}], "new-text-note-btn"),
+    )
+    assert handler(1, None, [], None, None) == (*NEW_TEXT_STATE, *META_DEFAULTS)
+
+    monkeypatch.setattr(
+        callbacks_editor_open,
+        "ctx",
+        _ctx([{"prop_id": "new-checklist-btn.n_clicks", "value": 1}], "new-checklist-btn"),
+    )
+    assert handler(None, 1, [], None, None) == (*NEW_CHECKLIST_STATE, *META_DEFAULTS)
+
+
+def test_callback_open_edit_mode_populates_color_and_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handler = _register_handler(monkeypatch)
+    notes: list[dict[str, Any]] = [
+        {
+            "id": 1,
+            "note_type": "text",
+            "title": "Einkaufen",
+            "body": "Brot und Milch",
+            "color": "blue",
+            "labels": ["Arbeit"],
+        },
+    ]
+
+    monkeypatch.setattr(
+        callbacks_editor_open,
+        "ctx",
+        _ctx(
+            [{"prop_id": '{"note_id":1,"type":"edit-note-btn"}.n_clicks', "value": 1}],
+            {"type": "edit-note-btn", "note_id": 1},
+        ),
+    )
+    result = handler(None, None, [1], None, notes)
+
+    open_state = build_editor_open_state({"type": "edit-note-btn", "note_id": 1}, notes)
+    assert result == (*open_state, "blue", ["Arbeit"], "", "")
+    # The draft labels payload is a fresh list, not aliased to the note.
+    result_labels = result[11]
+    result_labels.append("Zusatz")
+    assert notes[0]["labels"] == ["Arbeit"]
+
+
+def test_callback_cancel_resets_color_and_draft_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handler = _register_handler(monkeypatch)
+
+    monkeypatch.setattr(
+        callbacks_editor_open,
+        "ctx",
+        _ctx([{"prop_id": "editor-cancel-btn.n_clicks", "value": 1}], "editor-cancel-btn"),
+    )
+
+    assert handler(None, None, [], 1, NOTES) == (*CANCELLED_STATE, *META_DEFAULTS)
+
+
+def test_callback_outputs_registered_and_present_in_layout() -> None:
+    app = Dash(__name__)
+    layout = build_layout()
+    app.layout = layout
+    register_editor_open_callback(app)
+
+    entry = next(
+        item
+        for item in app.callback_map.values()
+        if any(inp["id"] == "new-text-note-btn" for inp in item["inputs"])
+    )
+    outputs = entry["output"] if isinstance(entry["output"], list) else [entry["output"]]
+    registered = {(out.component_id, out.component_property) for out in outputs}
+
+    expected_new_outputs = {
+        ("editor-color-input", "value"),
+        ("draft-labels-store", "data"),
+        ("editor-label-input", "value"),
+        ("editor-label-feedback", "children"),
+    }
+    assert expected_new_outputs <= registered
+
+    layout_ids: set[str] = set()
+    for comp in _iter_components(layout):
+        comp_id = getattr(comp, "id", None)
+        if isinstance(comp_id, str):
+            layout_ids.add(comp_id)
+    for component_id, _property in expected_new_outputs:
+        assert component_id in layout_ids
