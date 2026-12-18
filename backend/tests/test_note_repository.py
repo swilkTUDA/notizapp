@@ -16,6 +16,30 @@ from notizapp_backend.repositories.note_repository import NoteRepository
 T1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=UTC)
 T2 = datetime(2026, 1, 1, 11, 0, 0, tzinfo=UTC)
 T3 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+T4 = datetime(2026, 1, 1, 13, 0, 0, tzinfo=UTC)
+T5 = datetime(2026, 1, 1, 14, 0, 0, tzinfo=UTC)
+
+
+def _build_note(
+    title: str,
+    *,
+    body: str | None = None,
+    item_texts: list[str] | None = None,
+    labels: list[Label] | None = None,
+    updated_at: datetime | None = None,
+) -> Note:
+    """Build a Note with optional checklist items and labels for filter tests."""
+    note_type = NoteType.CHECKLIST if item_texts else NoteType.TEXT
+    note = Note(note_type=note_type, title=title, body=body)
+    if item_texts:
+        note.items = [
+            ChecklistItem(text=text, position=index) for index, text in enumerate(item_texts)
+        ]
+    if labels:
+        note.labels = list(labels)
+    if updated_at is not None:
+        note.updated_at = updated_at
+    return note
 
 
 def test_list_notes_empty(db_session: Session) -> None:
@@ -376,3 +400,137 @@ def test_delete_note_cleans_up_note_labels_and_preserves_labels(db_session: Sess
     ).all()
     assert remaining_links == []
     assert set(db_session.scalars(select(Label.id)).all()) == {label_a_id, label_b_id}
+
+
+def test_list_notes_q_matches_title_body_checklist_and_label_case_insensitively(
+    db_session: Session,
+) -> None:
+    repo = NoteRepository(db_session)
+    milch_label = Label(name="Milch", normalized_name="milch")
+    n_title = _build_note("Milchreis", updated_at=T5)
+    n_body = _build_note("Einkauf", body="Milch kaufen", updated_at=T4)
+    n_item = _build_note("Zucker", item_texts=["Milch trinken"], updated_at=T3)
+    n_label = _build_note("Getraenke", labels=[milch_label], updated_at=T2)
+    n_other = _build_note("Brot", body="Wasser", updated_at=T1)
+    db_session.add_all([n_title, n_body, n_item, n_label, n_other])
+    db_session.commit()
+    expected_ids = [note.id for note in (n_title, n_body, n_item, n_label)]
+    db_session.expunge_all()
+
+    listed = repo.list_notes(q="  MiLcH  ")
+    assert [note.id for note in listed] == expected_ids
+
+
+def test_list_notes_q_deduplicates_multiple_matching_items_and_labels(
+    db_session: Session,
+) -> None:
+    repo = NoteRepository(db_session)
+    alpha_label = Label(name="Alpha", normalized_name="alpha")
+    alpha_label_two = Label(name="ALPHA-2", normalized_name="alpha-2")
+    note = _build_note(
+        "Alpha Notiz",
+        body="alpha Inhalt",
+        item_texts=["alpha eins", "alpha zwei", "alpha drei"],
+        labels=[alpha_label, alpha_label_two],
+    )
+    db_session.add(note)
+    db_session.commit()
+    note_id = note.id
+    db_session.expunge_all()
+
+    listed = repo.list_notes(q="ALPHA")
+    assert [listed_note.id for listed_note in listed] == [note_id]
+
+
+def test_list_notes_q_escapes_like_wildcards(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    pct_body_yes = _build_note("Angebot A", body="50% off")
+    pct_body_no = _build_note("Angebot B", body="500 off")
+    pct_item_yes = _build_note("Rabatt", item_texts=["50% Rabatt"])
+    pct_item_no = _build_note("Rabatt zwei", item_texts=["500 Rabatt"])
+    us_body_yes = _build_note("Aufgabe", body="task_1")
+    us_body_no = _build_note("Aufgabe zwei", body="taskX1")
+    us_item_yes = _build_note("Erledigen", item_texts=["task_1 erledigen"])
+    us_item_no = _build_note("Erledigen zwei", item_texts=["taskX1 erledigen"])
+    us_label_yes = _build_note(
+        "Schlagwort", labels=[Label(name="Task_1", normalized_name="task_1")]
+    )
+    bs_body_yes = _build_note("Pfad", body="a\\b")
+    bs_body_no = _build_note("Pfad zwei", body="ab")
+    bs_label_yes = _build_note(
+        "Schlagwort zwei", labels=[Label(name="A\\B", normalized_name="a\\b")]
+    )
+    db_session.add_all(
+        [
+            pct_body_yes,
+            pct_body_no,
+            pct_item_yes,
+            pct_item_no,
+            us_body_yes,
+            us_body_no,
+            us_item_yes,
+            us_item_no,
+            us_label_yes,
+            bs_body_yes,
+            bs_body_no,
+            bs_label_yes,
+        ]
+    )
+    db_session.commit()
+    expected_pct_ids = {pct_body_yes.id, pct_item_yes.id}
+    expected_us_ids = {us_body_yes.id, us_item_yes.id, us_label_yes.id}
+    expected_bs_ids = {bs_body_yes.id, bs_label_yes.id}
+    db_session.expunge_all()
+
+    assert {note.id for note in repo.list_notes(q="50%")} == expected_pct_ids
+    assert {note.id for note in repo.list_notes(q="task_1")} == expected_us_ids
+    assert {note.id for note in repo.list_notes(q="a\\b")} == expected_bs_ids
+
+
+def test_list_notes_label_exact_case_insensitive_match(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    work_label = Label(name="Work", normalized_name="work")
+    homework_label = Label(name="Homework", normalized_name="homework")
+    n_work = _build_note("Buerostunden", body="Notizen", labels=[work_label], updated_at=T3)
+    n_homework = _build_note("Hausaufgaben", body="Mathe", labels=[homework_label], updated_at=T2)
+    n_unlabeled = _build_note("Allgemein", body="Sonstiges", updated_at=T1)
+    db_session.add_all([n_work, n_homework, n_unlabeled])
+    db_session.commit()
+    work_id, homework_id = n_work.id, n_homework.id
+    db_session.expunge_all()
+
+    assert [note.id for note in repo.list_notes(label="  WORK  ")] == [work_id]
+    assert [note.id for note in repo.list_notes(q="work")] == [work_id, homework_id]
+
+
+def test_list_notes_combines_q_and_label_with_and(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    urgent_label = Label(name="Urgent", normalized_name="urgent")
+    n_a = _build_note(
+        "Monatsuebersicht", body="Monthly report draft", labels=[urgent_label], updated_at=T2
+    )
+    n_b = _build_note("Planung", body="report planning", updated_at=T1)
+    n_c = _build_note("Status", labels=[urgent_label], updated_at=T3)
+    n_d = _build_note("Entwurf", item_texts=["report final"], labels=[urgent_label], updated_at=T4)
+    db_session.add_all([n_a, n_b, n_c, n_d])
+    db_session.commit()
+    a_id, d_id = n_a.id, n_d.id
+    db_session.expunge_all()
+
+    listed = repo.list_notes(q="report", label="URGENT")
+    assert [note.id for note in listed] == [d_id, a_id]
+
+
+def test_list_notes_blank_filters_return_all_notes_in_order(db_session: Session) -> None:
+    repo = NoteRepository(db_session)
+    n_old = _build_note("Aeltest", body="Inhalt", updated_at=T1)
+    n_new = _build_note("Neu", body="Inhalt", updated_at=T2)
+    db_session.add_all([n_old, n_new])
+    db_session.commit()
+    old_id, new_id = n_old.id, n_new.id
+    db_session.expunge_all()
+
+    expected_ids = [new_id, old_id]
+    assert [note.id for note in repo.list_notes(q="", label="")] == expected_ids
+    assert [note.id for note in repo.list_notes(q="   ", label="   ")] == expected_ids
+    assert [note.id for note in repo.list_notes(q=None, label=None)] == expected_ids
