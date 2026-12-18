@@ -27,10 +27,15 @@ def get_note_service(db: Annotated[Session, Depends(get_db)]) -> NoteService:
 
 
 @router.get("", response_model=list[NoteResponse])
-def list_notes(service: Annotated[NoteService, Depends(get_note_service)]) -> list[NoteResponse]:
-    """Return all notes, newest-updated first."""
+def list_notes(
+    service: Annotated[NoteService, Depends(get_note_service)],
+    q: str | None = None,
+    label: str | None = None,
+) -> list[NoteResponse]:
+    """Return notes filtered by optional search query and label, newest-updated first."""
     return [
-        NoteResponse.model_validate(note, from_attributes=True) for note in service.list_notes()
+        NoteResponse.model_validate(note, from_attributes=True)
+        for note in service.list_notes(q=q, label=label)
     ]
 
 
