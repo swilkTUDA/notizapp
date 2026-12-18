@@ -69,6 +69,7 @@ class NoteService:
             note_type=payload.note_type,
             title=payload.title,
             body=body,
+            color=payload.color.value,
             items=checklist_items,
             created_at=now,
             updated_at=now,
@@ -120,6 +121,8 @@ class NoteService:
             note.title = new_title
         if "body" in fields_set:
             note.body = new_body
+        if payload.color is not None:
+            note.color = payload.color.value
         note.updated_at = utc_now()
         self._repo.flush()
         self._repo.commit()
