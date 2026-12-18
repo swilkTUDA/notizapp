@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from notizapp_backend.models.note import NoteType
+from notizapp_backend.models.note import NoteColor, NoteType
 from notizapp_backend.schemas.checklist import ChecklistItemInput, ChecklistItemResponse
 
 MAX_NOTE_TITLE_LENGTH = 200
@@ -34,6 +34,7 @@ class NoteCreate(BaseModel):
     title: str = ""
     body: str | None = None
     items: list[ChecklistItemInput] = Field(default_factory=list)
+    color: NoteColor = NoteColor.DEFAULT
 
     @field_validator("title")
     @classmethod
@@ -62,6 +63,7 @@ class NoteUpdate(BaseModel):
     title: str | None = None
     body: str | None = None
     items: list[ChecklistItemInput] | None = None
+    color: NoteColor | None = None
 
     @field_validator("title")
     @classmethod
@@ -83,6 +85,7 @@ class NoteResponse(BaseModel):
     items: list[ChecklistItemResponse]
     created_at: datetime
     updated_at: datetime
+    color: NoteColor = NoteColor.DEFAULT
 
     @field_validator("created_at", "updated_at")
     @classmethod

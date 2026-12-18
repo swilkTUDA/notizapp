@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from notizapp_backend.models.note import ChecklistItem, Note, NoteType
+from notizapp_backend.models.note import ChecklistItem, Note, NoteColor, NoteType
 from notizapp_backend.schemas.checklist import ChecklistItemInput
 from notizapp_backend.schemas.note import (
     MAX_NOTE_TITLE_LENGTH,
@@ -86,6 +86,31 @@ def test_note_create_title_max_length() -> None:
         NoteCreate(note_type=NoteType.TEXT, title="a" * (MAX_NOTE_TITLE_LENGTH + 1))
 
 
+def test_note_create_default_color() -> None:
+    text_note = NoteCreate(note_type=NoteType.TEXT, title="Hallo")
+    assert text_note.color is NoteColor.DEFAULT
+
+    checklist_note = NoteCreate(note_type=NoteType.CHECKLIST, title="Einkauf")
+    assert checklist_note.color is NoteColor.DEFAULT
+
+
+@pytest.mark.parametrize("color", list(NoteColor))
+def test_note_create_accepts_all_valid_colors(color: NoteColor) -> None:
+    direct = NoteCreate(note_type=NoteType.TEXT, title="Hallo", color=color)
+    assert direct.color is color
+
+    coerced = NoteCreate.model_validate(
+        {"note_type": "text", "title": "Hallo", "color": color.value}
+    )
+    assert coerced.color is color
+
+
+@pytest.mark.parametrize("invalid_color", ["purple", "", "YELLOW", None])
+def test_note_create_rejects_invalid_color(invalid_color: str | None) -> None:
+    with pytest.raises(ValidationError):
+        NoteCreate.model_validate({"note_type": "text", "title": "Hallo", "color": invalid_color})
+
+
 def test_note_update_trims_title_and_tracks_model_fields_set() -> None:
     empty = NoteUpdate()
     assert empty.model_fields_set == set()
@@ -112,6 +137,33 @@ def test_note_update_trims_title_and_tracks_model_fields_set() -> None:
 
     with pytest.raises(ValidationError):
         NoteUpdate(title="a" * (MAX_NOTE_TITLE_LENGTH + 1))
+
+
+def test_note_update_color_omitted_and_none() -> None:
+    empty = NoteUpdate()
+    assert empty.color is None
+    assert "color" not in empty.model_fields_set
+
+    explicit_none = NoteUpdate(color=None)
+    assert explicit_none.color is None
+    assert explicit_none.model_fields_set == {"color"}
+
+
+@pytest.mark.parametrize("color", list(NoteColor))
+def test_note_update_accepts_all_valid_colors(color: NoteColor) -> None:
+    direct = NoteUpdate(color=color)
+    assert direct.color is color
+    assert direct.model_fields_set == {"color"}
+
+    coerced = NoteUpdate.model_validate({"color": color.value})
+    assert coerced.color is color
+    assert coerced.model_fields_set == {"color"}
+
+
+@pytest.mark.parametrize("invalid_color", ["purple", "", "YELLOW"])
+def test_note_update_rejects_invalid_color(invalid_color: str) -> None:
+    with pytest.raises(ValidationError):
+        NoteUpdate.model_validate({"color": invalid_color})
 
 
 def test_note_response_utc_normalization_naive_and_aware() -> None:
@@ -177,3 +229,49 @@ def test_note_response_from_sqlite_orm_note_with_items(db_session: Session) -> N
     dumped = response.model_dump()
     assert dumped["items"][0]["text"] == "Milch"
     assert dumped["items"][1]["text"] == "Brot"
+
+
+def test_note_response_reads_orm_color_and_serializes(db_session: Session) -> None:
+    default_note = Note(note_type=NoteType.TEXT.value, title="Standard", body="Text")
+    colored_note = Note(
+        note_type=NoteType.TEXT.value,
+        title="Pink",
+        body="Text",
+        color=NoteColor.PINK.value,
+    )
+    db_session.add_all([default_note, colored_note])
+    db_session.flush()
+    default_id = default_note.id
+    colored_id = colored_note.id
+    db_session.commit()
+
+    db_session.expire_all()
+    reloaded_default = db_session.get(Note, default_id)
+    reloaded_colored = db_session.get(Note, colored_id)
+    assert reloaded_default is not None
+    assert reloaded_colored is not None
+
+    default_response = NoteResponse.model_validate(reloaded_default)
+    assert default_response.color is NoteColor.DEFAULT
+    assert default_response.model_dump(mode="json")["color"] == "default"
+
+    colored_response = NoteResponse.model_validate(reloaded_colored)
+    assert colored_response.color is NoteColor.PINK
+    assert colored_response.model_dump(mode="json")["color"] == "pink"
+
+
+@pytest.mark.parametrize("invalid_color", ["purple", "", "YELLOW", None])
+def test_note_response_rejects_invalid_color(invalid_color: str | None) -> None:
+    with pytest.raises(ValidationError):
+        NoteResponse.model_validate(
+            {
+                "id": uuid4(),
+                "note_type": "text",
+                "title": "Hallo",
+                "body": None,
+                "items": [],
+                "created_at": datetime(2026, 1, 15, 10, 30, tzinfo=UTC),
+                "updated_at": datetime(2026, 1, 15, 10, 30, tzinfo=UTC),
+                "color": invalid_color,
+            }
+        )
