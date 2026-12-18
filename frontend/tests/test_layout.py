@@ -47,7 +47,7 @@ def test_build_layout_renders_german_header_and_creation_buttons() -> None:
     assert new_checklist_btn.children == "Neue Checkliste"
 
 
-def test_build_layout_declares_all_six_stores_with_typed_initial_data() -> None:
+def test_build_layout_declares_all_eight_stores_with_typed_initial_data() -> None:
     layout = build_layout()
 
     notes_store = _find_by_id(layout, "notes-store")
@@ -79,6 +79,31 @@ def test_build_layout_declares_all_six_stores_with_typed_initial_data() -> None:
     delete_target_store = _find_by_id(layout, "delete-target-store")
     assert isinstance(delete_target_store, dcc.Store)
     assert delete_target_store.data is None
+
+    draft_labels_store = _find_by_id(layout, "draft-labels-store")
+    assert isinstance(draft_labels_store, dcc.Store)
+    assert draft_labels_store.data == []
+
+    available_labels_store = _find_by_id(layout, "available-labels-store")
+    assert isinstance(available_labels_store, dcc.Store)
+    assert available_labels_store.data == []
+
+
+def test_build_layout_renders_global_search_and_label_filter_toolbar() -> None:
+    layout = build_layout()
+
+    search_input = _find_by_id(layout, "global-search-input")
+    assert isinstance(search_input, dbc.Input)
+    assert search_input.type == "search"
+    assert search_input.debounce is True
+    assert search_input.placeholder == "Notizen durchsuchen"
+
+    label_filter = _find_by_id(layout, "global-label-filter")
+    assert isinstance(label_filter, dcc.Dropdown)
+    assert label_filter.options == []
+    assert label_filter.value is None
+    assert label_filter.clearable is True
+    assert label_filter.placeholder == "Nach Label filtern"
 
 
 def test_build_layout_mounts_banner_grid_and_modals() -> None:

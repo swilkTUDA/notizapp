@@ -24,6 +24,8 @@ def build_layout() -> dbc.Container:
         ),
         dcc.Store(id="draft-items-store", data=[]),
         dcc.Store(id="delete-target-store", data=None),
+        dcc.Store(id="draft-labels-store", data=[]),
+        dcc.Store(id="available-labels-store", data=[]),
     ]
 
     header = dbc.Row(
@@ -58,10 +60,38 @@ def build_layout() -> dbc.Container:
         className="align-items-center g-3 mb-4",
     )
 
+    toolbar = dbc.Row(
+        [
+            dbc.Col(
+                dbc.Input(
+                    id="global-search-input",
+                    type="search",
+                    debounce=True,
+                    placeholder="Notizen durchsuchen",
+                ),
+                xs=12,
+                md=6,
+            ),
+            dbc.Col(
+                dcc.Dropdown(
+                    id="global-label-filter",
+                    options=[],
+                    value=None,
+                    clearable=True,
+                    placeholder="Nach Label filtern",
+                ),
+                xs=12,
+                md=6,
+            ),
+        ],
+        className="align-items-center g-3 mb-4",
+    )
+
     return dbc.Container(
         [
             *stores,
             header,
+            toolbar,
             build_error_banner(),
             html.Div(id="notes-grid-container"),
             build_editor_modal(),
