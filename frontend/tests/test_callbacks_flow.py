@@ -1,22 +1,35 @@
 """End-to-end callback flow tests with a fake `NotizappClient` (issue #28).
 
 Exercises the pure Dash callback handlers from ``callbacks_list``,
-``callbacks_editor_open``, ``callbacks_draft``, ``callbacks_editor_save``, and
-``callbacks_delete`` against an offline ``FakeNotizappClient`` that records
-calls, replays configurable errors, and never performs network I/O (ADR-0003).
+``callbacks_editor_open``, ``callbacks_draft``, ``callbacks_editor_save``,
+``callbacks_labels``, and ``callbacks_delete`` against an offline
+``FakeNotizappClient`` that records calls, replays configurable errors, and
+never performs network I/O (ADR-0003).
 """
 
 from typing import Any, Literal
 
 from dash import no_update
+from dash.development.base_component import Component
 
 from notizapp_frontend.api_client import _UNSET, NotizappClient, _UnsetType
 from notizapp_frontend.app import create_app
 from notizapp_frontend.callbacks_delete import confirm_delete_action
 from notizapp_frontend.callbacks_draft import mutate_draft_items
-from notizapp_frontend.callbacks_editor_open import build_editor_open_state
+from notizapp_frontend.callbacks_editor_open import (
+    build_editor_meta_state,
+    build_editor_open_state,
+)
 from notizapp_frontend.callbacks_editor_save import save_editor_action
-from notizapp_frontend.callbacks_list import load_notes_data, toggle_card_item_action
+from notizapp_frontend.callbacks_labels import mutate_draft_labels, render_label_controls
+from notizapp_frontend.callbacks_list import (
+    FILTERED_EMPTY_STATE_TEXT,
+    load_labels_data,
+    load_notes_data,
+    render_notes_grid_for_filters,
+    toggle_card_item_action,
+)
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_options
 from notizapp_frontend.components import BACKEND_UNREACHABLE_TEXT
 from notizapp_frontend.draft_helpers import EMPTY_NOTE_ERROR, STALE_NOTE_ERROR
 from notizapp_frontend.models import (
@@ -36,6 +49,8 @@ def _make_note(
     title: str = "Titel",
     body: str | None = None,
     items: tuple[tuple[str, str, bool], ...] = (),
+    color: str = DEFAULT_NOTE_COLOR,
+    labels: list[str] | None = None,
 ) -> NoteDTO:
     """Build a deterministic `NoteDTO` fixture with stable ids and timestamps."""
     return NoteDTO(
@@ -49,6 +64,8 @@ def _make_note(
         ),
         created_at=_TIMESTAMP,
         updated_at=_TIMESTAMP,
+        color=color,
+        labels=list(labels) if labels is not None else [],
     )
 
 
@@ -114,9 +131,49 @@ class FakeNotizappClient(NotizappClient):
             )
         return tuple(parsed)
 
-    def list_notes(self) -> list[NoteDTO]:
-        self._record("list_notes", {})
-        return list(self.notes.values())
+    def _normalize_labels(self, labels: list[str]) -> list[str]:
+        """Trim labels, drop blanks, and deduplicate case-insensitively."""
+        seen: dict[str, str] = {}
+        for label in labels:
+            cleaned = label.strip()
+            if cleaned:
+                seen.setdefault(cleaned.lower(), cleaned)
+        return list(seen.values())
+
+    def list_notes(
+        self,
+        q: str | None = None,
+        label: str | None = None,
+    ) -> list[NoteDTO]:
+        self._record("list_notes", {"q": q, "label": label})
+        notes = list(self.notes.values())
+        if q is not None and q.strip():
+            needle = q.strip().lower()
+            notes = [
+                note
+                for note in notes
+                if needle in note.title.lower() or needle in (note.body or "").lower()
+            ]
+        if label is not None and label.strip():
+            target = label.strip().lower()
+            notes = [
+                note
+                for note in notes
+                if any(existing.lower() == target for existing in note.labels)
+            ]
+        return notes
+
+    def list_labels(self, q: str | None = None) -> list[str]:
+        self._record("list_labels", {})
+        labels: dict[str, str] = {}
+        for note in self.notes.values():
+            for label in note.labels:
+                labels.setdefault(label.lower(), label)
+        names = sorted(labels.values(), key=lambda name: (name.casefold(), name))
+        if q is not None and q.strip():
+            needle = q.strip().lower()
+            names = [name for name in names if needle in name.lower()]
+        return names
 
     def get_note(self, note_id: str) -> NoteDTO:
         self._record("get_note", {"note_id": note_id})
@@ -130,10 +187,19 @@ class FakeNotizappClient(NotizappClient):
         title: str,
         body: str | None = None,
         items: list[dict[str, Any]] | None = None,
+        color: str | None = None,
+        labels: list[str] | None = None,
     ) -> NoteDTO:
         self._record(
             "create_note",
-            {"note_type": note_type, "title": title, "body": body, "items": items},
+            {
+                "note_type": note_type,
+                "title": title,
+                "body": body,
+                "items": items,
+                "color": color,
+                "labels": labels,
+            },
         )
         note_id = self._next_note_id()
         note = NoteDTO(
@@ -144,6 +210,8 @@ class FakeNotizappClient(NotizappClient):
             items=self._items_from_payload(note_id, items),
             created_at=_TIMESTAMP,
             updated_at=_TIMESTAMP,
+            color=color if color is not None else DEFAULT_NOTE_COLOR,
+            labels=self._normalize_labels(labels) if labels is not None else [],
         )
         self.notes[note_id] = note
         return note
@@ -154,8 +222,19 @@ class FakeNotizappClient(NotizappClient):
         title: str | None = None,
         body: str | _UnsetType | None = _UNSET,
         items: list[dict[str, Any]] | None = None,
+        color: str | None = None,
+        labels: list[str] | None = None,
     ) -> NoteDTO:
-        self._record("update_note", {"note_id": note_id, "title": title, "items": items})
+        self._record(
+            "update_note",
+            {
+                "note_id": note_id,
+                "title": title,
+                "items": items,
+                "color": color,
+                "labels": labels,
+            },
+        )
         existing = self.notes.get(note_id)
         if existing is None:
             raise NoteNotFoundError(note_id)
@@ -167,6 +246,8 @@ class FakeNotizappClient(NotizappClient):
             items=(existing.items if items is None else self._items_from_payload(note_id, items)),
             created_at=existing.created_at,
             updated_at=_TIMESTAMP,
+            color=existing.color if color is None else color,
+            labels=(list(existing.labels) if labels is None else self._normalize_labels(labels)),
         )
         self.notes[note_id] = updated
         return updated
@@ -245,6 +326,28 @@ def _method_names(client: FakeNotizappClient) -> list[str]:
 def _item_texts(items: list[dict[str, Any]]) -> list[str]:
     """Return the ``text`` field of every draft item in order."""
     return [str(item["text"]) for item in items]
+
+
+def _collect_text(component: Component | list[Any]) -> list[str]:
+    """Return every string child of a Dash component (or component list) tree."""
+    texts: list[str] = []
+    children = (
+        component if isinstance(component, (list, tuple)) else getattr(component, "children", None)
+    )
+    if isinstance(children, str):
+        texts.append(children)
+    elif isinstance(children, Component):
+        texts.extend(_collect_text(children))
+    elif isinstance(children, (list, tuple)):
+        for child in children:
+            if isinstance(child, Component):
+                texts.extend(_collect_text(child))
+    return texts
+
+
+def _option_values(options: list[Any]) -> set[str]:
+    """Return the ``value`` of every ``html.Option`` datalist entry."""
+    return {str(getattr(option, "value", "")) for option in options}
 
 
 # --- load_notes_data flows ------------------------------------------------
@@ -620,3 +723,234 @@ def test_create_app_registers_callbacks_with_fake_client() -> None:
 
     assert app.callback_map
     assert client.calls == []
+
+
+# --- color and label end-to-end flow (issue #98) -----------------------------
+
+
+def test_create_app_registers_label_callbacks() -> None:
+    client = FakeNotizappClient()
+
+    app = create_app(client)
+
+    outputs = {str(key) for key in app.callback_map}
+    assert any("draft-labels-store" in key and "data" in key for key in outputs)
+    assert any("editor-label-input" in key and "value" in key for key in outputs)
+    assert any("editor-label-feedback" in key and "children" in key for key in outputs)
+    assert any("editor-labels-container" in key and "children" in key for key in outputs)
+    assert any("editor-label-datalist" in key and "children" in key for key in outputs)
+    # Pre-existing callback groups stay registered alongside the label callbacks.
+    assert any("notes-store" in key and "data" in key for key in outputs)
+    assert any("available-labels-store" in key and "data" in key for key in outputs)
+    assert any("editor-modal" in key and "is_open" in key for key in outputs)
+    assert any("refresh-trigger" in key and "data" in key for key in outputs)
+    assert any("error-store" in key and "data" in key for key in outputs)
+    assert client.calls == []
+
+
+def test_color_and_label_create_autocomplete_edit_flow() -> None:
+    client = FakeNotizappClient()
+    palette = [entry["value"] for entry in color_options()]
+    non_default_colors = [value for value in palette if value != DEFAULT_NOTE_COLOR]
+    color_a, color_b = non_default_colors[0], non_default_colors[1]
+    assert color_a != color_b
+
+    (
+        is_open,
+        _modal_title,
+        modal_state,
+        _title_value,
+        _body_value,
+        _draft_items,
+        _body_style,
+        _checklist_style,
+        error_open,
+        error_message,
+    ) = build_editor_open_state("new-text-note-btn", [])
+    assert is_open is True
+    assert modal_state == {
+        "open": True,
+        "mode": "create",
+        "note_type": "text",
+        "note_id": None,
+    }
+    assert error_open is False
+    assert error_message == ""
+    assert build_editor_meta_state(None) == (DEFAULT_NOTE_COLOR, [], "", "")
+
+    draft_labels: list[str] = []
+    draft_labels, input_value, feedback = mutate_draft_labels(
+        "editor-add-label-btn", "  Arbeit  ", draft_labels
+    )
+    assert draft_labels == ["Arbeit"]
+    assert (input_value, feedback) == ("", "")
+    draft_labels, _input_value, _feedback = mutate_draft_labels(
+        "editor-add-label-btn", "Wichtig", draft_labels
+    )
+    assert draft_labels == ["Arbeit", "Wichtig"]
+    draft_labels, input_value, _feedback = mutate_draft_labels(
+        "editor-add-label-btn", "arbeit", draft_labels
+    )
+    assert draft_labels == ["Arbeit", "Wichtig"]
+    assert input_value == ""
+
+    modal_open, alert_open, alert_text, refresh, store_error = save_editor_action(
+        client,
+        modal_state,
+        "Projektstart",
+        "Kickoff vorbereiten",
+        [],
+        [],
+        [],
+        0,
+        color=color_a,
+        labels=["Arbeit", "Wichtig"],
+    )
+    assert (modal_open, alert_open, alert_text, refresh, store_error) == (
+        False,
+        False,
+        "",
+        1,
+        None,
+    )
+    create_calls = [call for call in client.calls if call[0] == "create_note"]
+    assert len(create_calls) == 1
+    assert create_calls[0][1]["color"] == color_a
+    assert create_calls[0][1]["labels"] == ["Arbeit", "Wichtig"]
+    assert client.notes["note-1"].color == color_a
+    assert client.notes["note-1"].labels == ["Arbeit", "Wichtig"]
+
+    notes_data, error = load_notes_data(client)
+    assert error is None
+    assert isinstance(notes_data, list)
+    assert notes_data[0]["color"] == color_a
+    assert notes_data[0]["labels"] == ["Arbeit", "Wichtig"]
+
+    available_labels, _options = load_labels_data(client)
+    assert "list_labels" in _method_names(client)
+    assert "Arbeit" in available_labels
+    assert "Wichtig" in available_labels
+
+    fresh_chips, fresh_options = render_label_controls([], available_labels)
+    assert fresh_chips == []
+    assert {"Arbeit", "Wichtig"} <= _option_values(fresh_options)
+    partial_chips, partial_options = render_label_controls(["Arbeit"], available_labels)
+    assert "Arbeit" in _collect_text(partial_chips)
+    assert "Arbeit" not in _option_values(partial_options)
+    assert "Wichtig" in _option_values(partial_options)
+
+    (
+        _reopen,
+        _reopen_title,
+        edit_state,
+        edit_title,
+        edit_body,
+        _edit_draft_items,
+        _edit_body_style,
+        _edit_checklist_style,
+        _edit_error_open,
+        _edit_error_message,
+    ) = build_editor_open_state({"type": "edit-note-btn", "note_id": "note-1"}, notes_data)
+    edit_color, edit_labels, _label_input, _label_feedback = build_editor_meta_state(notes_data[0])
+    assert edit_color == color_a
+    assert edit_labels == ["Arbeit", "Wichtig"]
+
+    edit_labels, _remove_input, _remove_feedback = mutate_draft_labels(
+        {"type": "remove-draft-label-btn", "index": 1},
+        "",
+        edit_labels,
+    )
+    assert edit_labels == ["Arbeit"]
+
+    edit_result = save_editor_action(
+        client,
+        edit_state,
+        edit_title,
+        edit_body,
+        [],
+        [],
+        [],
+        1,
+        color=color_b,
+        labels=edit_labels,
+    )
+    assert edit_result == (False, False, "", 2, None)
+    update_calls = [call for call in client.calls if call[0] == "update_note"]
+    assert len(update_calls) == 1
+    assert update_calls[0][1]["color"] == color_b
+    assert update_calls[0][1]["labels"] == ["Arbeit"]
+
+    reloaded_notes, reload_error = load_notes_data(client)
+    assert reload_error is None
+    assert isinstance(reloaded_notes, list)
+    assert reloaded_notes[0]["color"] == color_b
+    assert reloaded_notes[0]["labels"] == ["Arbeit"]
+
+    refreshed_labels, _refreshed_options = load_labels_data(client)
+    assert "Arbeit" in refreshed_labels
+    assert "Wichtig" not in refreshed_labels
+    _final_chips, final_options = render_label_controls([], refreshed_labels)
+    assert "Wichtig" not in _option_values(final_options)
+
+
+def test_global_search_and_label_filter_flow() -> None:
+    client = FakeNotizappClient(
+        initial_notes=[
+            _make_note(
+                "note-1",
+                note_type="text",
+                title="Projektplan",
+                body="Meilensteine Q1",
+                color="yellow",
+                labels=["Arbeit", "Dringend"],
+            ),
+            _make_note(
+                "note-2",
+                title="Einkaufsliste",
+                items=(("i-1", "Milch", False),),
+                color="green",
+                labels=["Privat", "Dringend"],
+            ),
+            _make_note(
+                "note-3",
+                note_type="text",
+                title="Projektnotizen",
+                body="Gartenideen",
+                labels=["Privat"],
+            ),
+        ]
+    )
+
+    def rendered_titles(q: str | None = None, label: str | None = None) -> list[str]:
+        notes, error = load_notes_data(client, q=q, label=label)
+        assert error is None
+        assert isinstance(notes, list)
+        return _collect_text(render_notes_grid_for_filters(notes, q, label))
+
+    available_labels, _options = load_labels_data(client)
+    assert {"Arbeit", "Dringend", "Privat"} <= set(available_labels)
+
+    unfiltered = rendered_titles()
+    assert {"Projektplan", "Einkaufsliste", "Projektnotizen"} <= set(unfiltered)
+
+    search_only = rendered_titles(q="projekt")
+    assert "Projektplan" in search_only
+    assert "Projektnotizen" in search_only
+    assert "Einkaufsliste" not in search_only
+
+    label_only = rendered_titles(label="Dringend")
+    assert "Projektplan" in label_only
+    assert "Einkaufsliste" in label_only
+    assert "Projektnotizen" not in label_only
+
+    combined = rendered_titles(q="projekt", label="Dringend")
+    assert "Projektplan" in combined
+    assert "Einkaufsliste" not in combined
+    assert "Projektnotizen" not in combined
+
+    zero_match = rendered_titles(q="Milch", label="Arbeit")
+    assert FILTERED_EMPTY_STATE_TEXT in zero_match
+    assert not ({"Projektplan", "Einkaufsliste", "Projektnotizen"} & set(zero_match))
+
+    reset = rendered_titles()
+    assert {"Projektplan", "Einkaufsliste", "Projektnotizen"} <= set(reset)
