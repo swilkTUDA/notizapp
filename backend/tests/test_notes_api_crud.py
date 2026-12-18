@@ -20,6 +20,7 @@ EXPECTED_NOTE_KEYS = {
     "created_at",
     "updated_at",
     "color",
+    "labels",
 }
 
 NON_DEFAULT_COLORS = [c.value for c in NoteColor if c.value != "default"]

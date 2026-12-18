@@ -1,12 +1,14 @@
 """Unit tests for the note Pydantic v2 schemas and UTC normalization."""
 
 from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from notizapp_backend.models.label import Label
 from notizapp_backend.models.note import ChecklistItem, Note, NoteColor, NoteType
 from notizapp_backend.schemas.checklist import ChecklistItemInput
 from notizapp_backend.schemas.note import (
@@ -275,3 +277,135 @@ def test_note_response_rejects_invalid_color(invalid_color: str | None) -> None:
                 "color": invalid_color,
             }
         )
+
+
+def test_note_create_labels_default_empty() -> None:
+    note = NoteCreate(note_type=NoteType.TEXT, title="Hallo")
+    assert note.labels == []
+    assert "labels" not in note.model_fields_set
+
+
+def test_note_create_accepts_up_to_five_labels() -> None:
+    five = NoteCreate(note_type=NoteType.TEXT, title="Hallo", labels=["a", "b", "c", "d", "e"])
+    assert five.labels == ["a", "b", "c", "d", "e"]
+
+    trimmed = NoteCreate(note_type=NoteType.TEXT, title="Hallo", labels=["  Arbeit  "])
+    assert trimmed.labels == ["Arbeit"]
+
+
+def test_note_create_labels_case_insensitive_dedup() -> None:
+    note = NoteCreate(
+        note_type=NoteType.TEXT,
+        title="Hallo",
+        labels=["Work", "work", " WORK ", "Home"],
+    )
+    assert note.labels == ["Work", "Home"]
+
+
+def test_note_create_labels_six_with_duplicate_is_valid() -> None:
+    note = NoteCreate(
+        note_type=NoteType.TEXT,
+        title="Hallo",
+        labels=["a", "b", "c", "d", "e", "A"],
+    )
+    assert note.labels == ["a", "b", "c", "d", "e"]
+
+
+def test_note_create_label_max_length() -> None:
+    exact = NoteCreate(note_type=NoteType.TEXT, title="Hallo", labels=["x" * 50])
+    assert exact.labels == ["x" * 50]
+
+    with pytest.raises(ValidationError):
+        NoteCreate(note_type=NoteType.TEXT, title="Hallo", labels=["x" * 51])
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [[""], ["   "], ["x" * 51], ["a", "b", "c", "d", "e", "f"]],
+)
+def test_note_create_rejects_invalid_labels(labels: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        NoteCreate.model_validate({"note_type": "text", "title": "Hallo", "labels": labels})
+
+
+def test_note_update_labels_omitted_and_none() -> None:
+    empty = NoteUpdate()
+    assert empty.labels is None
+    assert "labels" not in empty.model_fields_set
+
+    explicit_none = NoteUpdate(labels=None)
+    assert explicit_none.labels is None
+    assert explicit_none.model_fields_set == {"labels"}
+
+
+def test_note_update_labels_valid_and_dedup() -> None:
+    cleared = NoteUpdate(labels=[])
+    assert cleared.labels == []
+    assert cleared.model_fields_set == {"labels"}
+
+    deduped = NoteUpdate(labels=["Work", "work"])
+    assert deduped.labels == ["Work"]
+    assert deduped.model_fields_set == {"labels"}
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [[""], ["   "], ["x" * 51], ["a", "b", "c", "d", "e", "f"]],
+)
+def test_note_update_rejects_invalid_labels(labels: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        NoteUpdate.model_validate({"labels": labels})
+
+
+def _note_response_dict(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "id": uuid4(),
+        "note_type": "text",
+        "title": "Hallo",
+        "body": None,
+        "items": [],
+        "created_at": datetime(2026, 1, 15, 10, 30, tzinfo=UTC),
+        "updated_at": datetime(2026, 1, 15, 10, 30, tzinfo=UTC),
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_note_response_labels_from_strings_sorted() -> None:
+    response = NoteResponse.model_validate(_note_response_dict(labels=["beta", "Alpha", "gamma"]))
+    assert response.labels == ["Alpha", "beta", "gamma"]
+
+    omitted = NoteResponse.model_validate(_note_response_dict())
+    assert omitted.labels == []
+
+
+def test_note_response_labels_from_objects_with_name() -> None:
+    response = NoteResponse.model_validate(
+        _note_response_dict(
+            labels=[SimpleNamespace(name="beta"), SimpleNamespace(name="Alpha")],
+        )
+    )
+    assert response.labels == ["Alpha", "beta"]
+
+
+def test_note_response_model_validate_orm_note_with_labels(db_session: Session) -> None:
+    note = Note(note_type=NoteType.TEXT.value, title="Hallo", body="Text")
+    note.labels = [
+        Label(name="beta", normalized_name="beta"),
+        Label(name="Alpha", normalized_name="alpha"),
+    ]
+    db_session.add(note)
+    db_session.flush()
+    note_id = note.id
+    db_session.commit()
+
+    db_session.expire_all()
+    reloaded = db_session.get(Note, note_id)
+    assert reloaded is not None
+
+    response = NoteResponse.model_validate(reloaded)
+    assert response.labels == ["Alpha", "beta"]
+
+    dumped = response.model_dump()
+    assert dumped["labels"] == ["Alpha", "beta"]
+    assert all(isinstance(name, str) for name in dumped["labels"])
