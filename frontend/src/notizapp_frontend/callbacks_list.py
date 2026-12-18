@@ -1,9 +1,9 @@
 """Dash callbacks for the note list: loading, grid rendering, error banner, and card toggles.
 
-Pure handlers (``load_notes_data``, ``toggle_card_item_action``) are strictly typed and free of
-Dash layout logic so they can be unit-tested with a fake ``NotizappClient``. This module never
-imports ``notizapp_backend`` (ADR-0003); all user-facing strings are German and imported from
-the existing frontend constants.
+Pure handlers (``load_notes_data``, ``load_labels_data``, ``toggle_card_item_action``) are
+strictly typed and free of Dash layout logic so they can be unit-tested with a fake
+``NotizappClient``. This module never imports ``notizapp_backend`` (ADR-0003); all user-facing
+strings are German and imported from the existing frontend constants.
 """
 
 from typing import Any, Final
@@ -22,6 +22,7 @@ from notizapp_frontend.models import (
 )
 
 __all__ = [
+    "load_labels_data",
     "load_notes_data",
     "register_list_callbacks",
     "toggle_card_item_action",
@@ -36,18 +37,51 @@ def _serialize_note(note: NoteDTO) -> dict[str, Any]:
     return note.to_dict()
 
 
-def load_notes_data(client: NotizappClient) -> tuple[Any, str | None]:
+def load_notes_data(
+    client: NotizappClient,
+    q: str | None = None,
+    label: str | None = None,
+) -> tuple[Any, str | None]:
     """Fetch notes from the backend and return `(notes_data, error_message)`.
 
-    On success returns the serialized note list and `None`. On
-    `BackendUnavailableError` the existing `notes-store` data is preserved
-    (`no_update`) and the German backend-unreachable message is returned.
+    Non-blank `q` and `label` values are stripped and forwarded as keyword
+    arguments to `client.list_notes`. When both are `None` or blank,
+    `client.list_notes()` is called with no arguments (preserving compatibility
+    with zero-arg fake clients). On `BackendUnavailableError` the existing
+    `notes-store` data is preserved (`no_update`) and the German
+    backend-unreachable message is returned.
     """
+    q_clean = q.strip() if q else ""
+    label_clean = label.strip() if label else ""
     try:
-        notes = client.list_notes()
+        if q_clean and label_clean:
+            notes = client.list_notes(q=q_clean, label=label_clean)
+        elif q_clean:
+            notes = client.list_notes(q=q_clean)
+        elif label_clean:
+            notes = client.list_notes(label=label_clean)
+        else:
+            notes = client.list_notes()
     except BackendUnavailableError:
         return no_update, BACKEND_UNREACHABLE_TEXT
     return [_serialize_note(note) for note in notes], None
+
+
+def load_labels_data(
+    client: NotizappClient,
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Fetch available labels and return `(label_names, dropdown_options)`.
+
+    Labels are sorted case-insensitively. On `BackendUnavailableError` returns
+    `([], [])` so the filter dropdown and editor datalist degrade gracefully.
+    """
+    try:
+        raw_labels = client.list_labels()
+    except BackendUnavailableError:
+        return [], []
+    labels = sorted(raw_labels, key=lambda name: (name.casefold(), name))
+    options = [{"label": name, "value": name} for name in labels]
+    return labels, options
 
 
 def _resolve_load_error(
@@ -152,22 +186,41 @@ def toggle_card_item_action(
 
 
 def register_list_callbacks(app: Dash, client: NotizappClient) -> None:
-    """Register note list loading, grid rendering, error banner, and card toggle callbacks."""
+    """Register note list loading, label store refresh, grid rendering, and error callbacks."""
 
     @app.callback(
         Output("notes-store", "data"),
         Output("error-store", "data"),
         Input("refresh-trigger", "data"),
         Input("retry-load-btn", "n_clicks"),
+        Input("global-search-input", "value"),
+        Input("global-label-filter", "value"),
         State("error-store", "data"),
     )
     def _load_notes(
         _refresh_trigger: int | None,
         _retry_clicks: int | None,
+        search_query: str | None,
+        selected_label: str | None,
         current_error: str | None,
     ) -> tuple[Any, Any]:
-        notes_data, new_error = load_notes_data(client)
-        return notes_data, _resolve_load_error(ctx.triggered_id, current_error, new_error)
+        notes_data, new_error = load_notes_data(
+            client,
+            q=search_query,
+            label=selected_label,
+        )
+        resolved_error = _resolve_load_error(ctx.triggered_id, current_error, new_error)
+        return notes_data, resolved_error
+
+    @app.callback(
+        Output("available-labels-store", "data"),
+        Output("global-label-filter", "options"),
+        Input("refresh-trigger", "data"),
+    )
+    def _load_labels(
+        _refresh_trigger: int | None,
+    ) -> tuple[list[str], list[dict[str, str]]]:
+        return load_labels_data(client)
 
     @app.callback(
         Output("notes-grid-container", "children"),

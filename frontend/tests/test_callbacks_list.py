@@ -9,6 +9,7 @@ from notizapp_frontend.callbacks_list import (
     _resolve_banner_state,
     _resolve_load_error,
     _resolve_toggle_trigger,
+    load_labels_data,
     load_notes_data,
     register_list_callbacks,
     toggle_card_item_action,
@@ -52,19 +53,32 @@ class _FakeClient(NotizappClient):
         notes: list[NoteDTO] | None = None,
         list_error: Exception | None = None,
         patch_error: Exception | None = None,
+        labels: list[str] | None = None,
+        labels_error: Exception | None = None,
     ) -> None:
         # Intentionally skip super().__init__: no HTTP transport is used.
         self._notes = notes if notes is not None else []
         self._list_error = list_error
         self._patch_error = patch_error
+        self._labels = labels if labels is not None else []
+        self._labels_error = labels_error
         self.list_calls = 0
+        self.list_kwargs: list[dict[str, Any]] = []
         self.patch_calls: list[tuple[str, str, bool | None]] = []
+        self.labels_calls = 0
 
-    def list_notes(self) -> list[NoteDTO]:
+    def list_notes(self, *args: Any, **kwargs: Any) -> list[NoteDTO]:
         self.list_calls += 1
+        self.list_kwargs.append(dict(kwargs))
         if self._list_error is not None:
             raise self._list_error
         return self._notes
+
+    def list_labels(self, q: str | None = None) -> list[str]:
+        self.labels_calls += 1
+        if self._labels_error is not None:
+            raise self._labels_error
+        return self._labels
 
     def patch_item(
         self,
@@ -104,6 +118,84 @@ def test_load_notes_data_backend_unavailable() -> None:
 
     assert notes_data is no_update
     assert error == BACKEND_UNREACHABLE_TEXT
+
+
+def test_load_notes_data_blank_filters_omit_kwargs() -> None:
+    client = _FakeClient(notes=[_checklist_note()])
+
+    _, error_default = load_notes_data(client)
+    _, error_empty = load_notes_data(client, q="", label="")
+    _, error_blank = load_notes_data(client, q="   ", label="\t ")
+
+    assert client.list_kwargs == [{}, {}, {}]
+    assert error_default is None
+    assert error_empty is None
+    assert error_blank is None
+
+
+def test_load_notes_data_search_only() -> None:
+    client = _FakeClient(notes=[_checklist_note()])
+
+    notes_data, error = load_notes_data(client, q="  Milch  ")
+
+    assert client.list_kwargs == [{"q": "Milch"}]
+    assert error is None
+    assert notes_data == [_checklist_note().to_dict()]
+
+
+def test_load_notes_data_label_only() -> None:
+    client = _FakeClient(notes=[_checklist_note()])
+
+    notes_data, error = load_notes_data(client, label="  Einkauf  ")
+
+    assert client.list_kwargs == [{"label": "Einkauf"}]
+    assert error is None
+    assert notes_data == [_checklist_note().to_dict()]
+
+
+def test_load_notes_data_combined_search_and_label() -> None:
+    client = _FakeClient(notes=[_checklist_note()])
+
+    notes_data, error = load_notes_data(client, q="Milch", label="Einkauf")
+
+    assert client.list_kwargs == [{"q": "Milch", "label": "Einkauf"}]
+    assert error is None
+    assert notes_data == [_checklist_note().to_dict()]
+
+
+def test_load_notes_data_filtered_backend_unavailable() -> None:
+    client = _FakeClient(list_error=BackendUnavailableError("down"))
+
+    notes_data, error = load_notes_data(client, q="Milch", label="Einkauf")
+
+    assert notes_data is no_update
+    assert error == BACKEND_UNREACHABLE_TEXT
+
+
+def test_load_labels_data_success_sorted() -> None:
+    client = _FakeClient(labels=["Privat", "arbeit", "Büro"])
+
+    labels, options = load_labels_data(client)
+
+    assert labels == ["arbeit", "Büro", "Privat"]
+    assert options == [
+        {"label": "arbeit", "value": "arbeit"},
+        {"label": "Büro", "value": "Büro"},
+        {"label": "Privat", "value": "Privat"},
+    ]
+    assert client.labels_calls == 1
+
+
+def test_load_labels_data_empty() -> None:
+    client = _FakeClient(labels=[])
+
+    assert load_labels_data(client) == ([], [])
+
+
+def test_load_labels_data_backend_unavailable() -> None:
+    client = _FakeClient(labels_error=BackendUnavailableError("down"))
+
+    assert load_labels_data(client) == ([], [])
 
 
 def test_toggle_card_item_action_success() -> None:
@@ -255,7 +347,14 @@ def test_register_list_callbacks_registers_without_duplicate_conflicts() -> None
         [(str(item.component_id), str(item.component_property)) for item in entry["raw_inputs"]]
         for entry in app.callback_map.values()
     ]
-    assert [("refresh-trigger", "data"), ("retry-load-btn", "n_clicks")] in loader_inputs
+    # The loader watches the refresh trigger, retry button, and the global
+    # search/label filters (issue #97).
+    assert [
+        ("refresh-trigger", "data"),
+        ("retry-load-btn", "n_clicks"),
+        ("global-search-input", "value"),
+        ("global-label-filter", "value"),
+    ] in loader_inputs
 
     # The loader must also read the current error-store state so a pending
     # STALE_NOTE_ERROR survives the refresh-trigger reload (issue #22 review).
@@ -270,3 +369,28 @@ def test_register_list_callbacks_registers_without_duplicate_conflicts() -> None
         if any("card-item-check" in input_id for input_id, _ in inputs)
     ]
     assert len(card_item_inputs) == 1
+
+
+def test_register_list_callbacks_wires_search_label_filter_and_labels_refresh() -> None:
+    app = Dash(__name__)
+    app.layout = build_layout()
+
+    register_list_callbacks(app, _FakeClient())
+
+    notes_loader = app.callback_map["..notes-store.data...error-store.data.."]
+    loader_input_pairs = [(str(dep["id"]), str(dep["property"])) for dep in notes_loader["inputs"]]
+    assert ("refresh-trigger", "data") in loader_input_pairs
+    assert ("retry-load-btn", "n_clicks") in loader_input_pairs
+    assert ("global-search-input", "value") in loader_input_pairs
+    assert ("global-label-filter", "value") in loader_input_pairs
+    assert not notes_loader.get("prevent_initial_call")
+
+    (
+        labels_refresh := app.callback_map[
+            "..available-labels-store.data...global-label-filter.options.."
+        ]
+    )
+    assert labels_refresh["inputs"] == [{"id": "refresh-trigger", "property": "data"}]
+    # No prevent_initial_call: the label filter and editor datalist are
+    # populated on initial page load, before the first save (issue #97).
+    assert not labels_refresh.get("prevent_initial_call")
