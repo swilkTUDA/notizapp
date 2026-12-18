@@ -1,7 +1,7 @@
 """Frontend DTOs and typed HTTP exceptions for the /api/v1/notes contract."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Self
 
 __all__ = [
@@ -111,6 +111,29 @@ def _parse_items(data: Mapping[str, Any]) -> tuple[ChecklistItemDTO, ...]:
     return tuple(parsed)
 
 
+def _parse_color(data: Mapping[str, Any]) -> str:
+    value = data.get("color")
+    if value is None:
+        return "default"
+    if not isinstance(value, str):
+        raise TypeError(f"Field 'color' must be a str, got {type(value).__name__}")
+    return value
+
+
+def _parse_labels(data: Mapping[str, Any]) -> list[str]:
+    value = data.get("labels")
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise TypeError(f"Field 'labels' must be a list, got {type(value).__name__}")
+    labels: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str):
+            raise TypeError(f"Each element of 'labels' must be a str, got {type(entry).__name__}")
+        labels.append(entry)
+    return labels
+
+
 @dataclass(frozen=True)
 class NoteDTO:
     """Frontend DTO representing a text or checklist note."""
@@ -122,6 +145,25 @@ class NoteDTO:
     items: tuple[ChecklistItemDTO, ...]
     created_at: str
     updated_at: str
+    color: str = "default"
+    labels: list[str] = field(default_factory=list)
+
+    def __hash__(self) -> int:
+        # `labels` is a mutable list, so the dataclass-generated field hash would
+        # raise TypeError; hash it as a tuple to keep frozen DTOs hashable.
+        return hash(
+            (
+                self.id,
+                self.note_type,
+                self.title,
+                self.body,
+                self.items,
+                self.created_at,
+                self.updated_at,
+                self.color,
+                tuple(self.labels),
+            )
+        )
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -134,6 +176,8 @@ class NoteDTO:
             items=_parse_items(data),
             created_at=_require_str(data, "created_at"),
             updated_at=_require_str(data, "updated_at"),
+            color=_parse_color(data),
+            labels=_parse_labels(data),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -146,4 +190,6 @@ class NoteDTO:
             "items": [item.to_dict() for item in self.items],
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "color": self.color,
+            "labels": list(self.labels),
         }
