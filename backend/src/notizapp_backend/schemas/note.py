@@ -1,13 +1,14 @@
 """Pydantic v2 schemas for notes and UTC timestamp normalization."""
 
 from datetime import UTC, datetime
-from typing import Self
+from typing import Any, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from notizapp_backend.models.note import NoteColor, NoteType
 from notizapp_backend.schemas.checklist import ChecklistItemInput, ChecklistItemResponse
+from notizapp_backend.services.note_rules import NoteValidationError, normalize_label_names
 
 MAX_NOTE_TITLE_LENGTH = 200
 
@@ -27,6 +28,25 @@ def _normalize_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def _validate_label_names(value: list[str]) -> list[str]:
+    """Apply shared label rules: trim, non-empty, <=50 chars, <=5 distinct."""
+    try:
+        normalized = normalize_label_names(value)
+    except NoteValidationError as exc:
+        raise ValueError(str(exc)) from exc
+    return [display for display, _key in normalized]
+
+
+def _coerce_label_names(value: Any) -> Any:
+    """Convert ORM ``Label`` objects or strings into a case-insensitively sorted list."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple, set)):
+        return value  # let pydantic raise the list_type error
+    names: list[Any] = [item.name if hasattr(item, "name") else item for item in value]
+    return sorted(names, key=lambda item: str(item).lower())
+
+
 class NoteCreate(BaseModel):
     """Request payload for creating a new note via `/api/v1/notes`."""
 
@@ -35,11 +55,17 @@ class NoteCreate(BaseModel):
     body: str | None = None
     items: list[ChecklistItemInput] = Field(default_factory=list)
     color: NoteColor = NoteColor.DEFAULT
+    labels: list[str] = Field(default_factory=list)
 
     @field_validator("title")
     @classmethod
     def validate_title(cls, value: str) -> str:
         return _validate_note_title(value)
+
+    @field_validator("labels")
+    @classmethod
+    def validate_labels(cls, value: list[str]) -> list[str]:
+        return _validate_label_names(value)
 
     @model_validator(mode="after")
     def validate_note_invariants(self) -> Self:
@@ -64,6 +90,7 @@ class NoteUpdate(BaseModel):
     body: str | None = None
     items: list[ChecklistItemInput] | None = None
     color: NoteColor | None = None
+    labels: list[str] | None = None
 
     @field_validator("title")
     @classmethod
@@ -71,6 +98,13 @@ class NoteUpdate(BaseModel):
         if value is None:
             return None
         return _validate_note_title(value)
+
+    @field_validator("labels")
+    @classmethod
+    def validate_labels(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _validate_label_names(value)
 
 
 class NoteResponse(BaseModel):
@@ -86,11 +120,17 @@ class NoteResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     color: NoteColor = NoteColor.DEFAULT
+    labels: list[str] = Field(default_factory=list)
 
     @field_validator("created_at", "updated_at")
     @classmethod
     def normalize_timestamps_to_utc(cls, value: datetime) -> datetime:
         return _normalize_utc(value)
+
+    @field_validator("labels", mode="before")
+    @classmethod
+    def coerce_labels(cls, value: Any) -> Any:
+        return _coerce_label_names(value)
 
 
 __all__ = [

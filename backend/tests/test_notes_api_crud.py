@@ -19,6 +19,7 @@ EXPECTED_NOTE_KEYS = {
     "created_at",
     "updated_at",
     "color",
+    "labels",
 }
 
 
