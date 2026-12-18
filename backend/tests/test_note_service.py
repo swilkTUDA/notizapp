@@ -6,7 +6,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Session
 
+from notizapp_backend.models.label import Label
 from notizapp_backend.models.note import Note, NoteType
+from notizapp_backend.repositories.label_repository import LabelRepository
 from notizapp_backend.repositories.note_repository import NoteRepository
 from notizapp_backend.schemas.checklist import ChecklistItemInput, ChecklistItemPatch
 from notizapp_backend.schemas.note import NoteCreate, NoteUpdate
@@ -396,3 +398,205 @@ def test_patch_item_error_cases(db_session: Session) -> None:
         )
     refetched = service.get_note(checklist_note.id)
     assert refetched.items[0].text == "Äpfel"
+
+
+def test_create_note_creates_and_attaches_normalized_labels(db_session: Session) -> None:
+    service = _make_service(db_session)
+    created = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Notiz",
+            body="Mit Labels",
+            labels=["  Privat ", "Arbeit", "arbeit"],
+        )
+    )
+
+    fetched = service.get_note(created.id)
+    assert fetched is not None
+    assert [label.name for label in fetched.labels] == ["Arbeit", "Privat"]
+    assert [label.name for label in service.list_labels()] == ["Arbeit", "Privat"]
+
+
+def test_create_note_reuses_existing_labels_case_insensitively_across_notes(
+    db_session: Session,
+) -> None:
+    service = _make_service(db_session)
+    note1 = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Notiz 1",
+            body="Arbeitsthemen",
+            labels=["Arbeit"],
+        )
+    )
+    note2 = service.create_note(
+        NoteCreate(
+            note_type=NoteType.CHECKLIST,
+            title="Aufgaben",
+            items=[ChecklistItemInput(text="Mail beantworten")],
+            labels=["ARBEIT", "Dringend"],
+        )
+    )
+
+    fetched1 = service.get_note(note1.id)
+    fetched2 = service.get_note(note2.id)
+    assert fetched1 is not None and fetched2 is not None
+    label1 = fetched1.labels[0]
+    label2 = fetched2.labels[0]
+    assert isinstance(label1, Label) and isinstance(label2, Label)
+    assert label1.id == label2.id
+    assert label1.name == "Arbeit"
+    assert label2.name == "Arbeit"
+    assert [label.name for label in service.list_labels()] == ["Arbeit", "Dringend"]
+
+
+def test_update_note_replaces_labels_atomically_and_updates_timestamp(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _freeze_utc_now(monkeypatch, T1)
+    service = _make_service(db_session)
+    created = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Notiz",
+            body="Labels alt",
+            labels=["Arbeit", "Alt"],
+        )
+    )
+    original_ids = {label.name: label.id for label in created.labels}
+
+    _freeze_utc_now(monkeypatch, T2)
+    updated = service.update_note(created.id, NoteUpdate(labels=["  arbeit ", "Neu"]))
+
+    assert [label.name for label in updated.labels] == ["Arbeit", "Neu"]
+    assert updated.labels[0].id == original_ids["Arbeit"]
+    assert _as_utc(updated.updated_at) == T2
+    # The detached label remains in the labels table.
+    assert [label.name for label in service.list_labels()] == ["Alt", "Arbeit", "Neu"]
+
+
+def test_update_note_preserves_labels_when_omitted_or_none(db_session: Session) -> None:
+    service = _make_service(db_session)
+    created = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Notiz",
+            body="Labels bleiben",
+            labels=["Arbeit", "Privat"],
+        )
+    )
+
+    service.update_note(created.id, NoteUpdate(title="Geändert"))
+    service.update_note(created.id, NoteUpdate(title="Nochmal", labels=None))
+
+    refetched = service.get_note(created.id)
+    assert refetched is not None
+    assert [label.name for label in refetched.labels] == ["Arbeit", "Privat"]
+
+
+def test_update_note_clears_labels_when_empty_list(db_session: Session) -> None:
+    service = _make_service(db_session)
+    created = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Notiz",
+            body="Labels weg",
+            labels=["Arbeit", "Privat"],
+        )
+    )
+
+    updated = service.update_note(created.id, NoteUpdate(labels=[]))
+
+    assert updated.labels == []
+    refetched = service.get_note(created.id)
+    assert refetched is not None
+    assert refetched.labels == []
+    # Label rows are preserved even without note associations.
+    assert [label.name for label in service.list_labels()] == ["Arbeit", "Privat"]
+
+
+def test_validation_and_not_found_errors_do_not_create_orphan_labels(
+    db_session: Session,
+) -> None:
+    service = _make_service(db_session)
+    existing = service.create_note(NoteCreate(note_type=NoteType.TEXT, title="Bestand"))
+
+    # Rejected create: empty note carrying labels must not persist anything.
+    with pytest.raises(NoteValidationError):
+        service.create_note(
+            NoteCreate.model_construct(
+                note_type=NoteType.TEXT, title="  ", body="  ", labels=["Orphan"]
+            )
+        )
+    # Invalid label name bypasses the schema validator via model_construct.
+    with pytest.raises(NoteValidationError):
+        service.create_note(
+            NoteCreate.model_construct(
+                note_type=NoteType.TEXT, title="Titel", body="Text", labels=["   "]
+            )
+        )
+    # Rejected update: merged empty state with labels.
+    with pytest.raises(NoteValidationError):
+        service.update_note(existing.id, NoteUpdate(title="   ", labels=["NichtAnlegen"]))
+    # Invalid label name on update.
+    with pytest.raises(NoteValidationError):
+        service.update_note(
+            existing.id,
+            NoteUpdate.model_construct(labels=["x" * 51]),
+        )
+    # Unknown note.
+    with pytest.raises(NoteNotFoundError):
+        service.update_note(uuid4(), NoteUpdate(labels=["NichtAnlegen"]))
+
+    assert service.list_labels() == []
+    refetched = service.get_note(existing.id)
+    assert refetched.title == "Bestand"
+    assert refetched.labels == []
+
+
+def test_list_labels_returns_sorted_and_filtered_labels(db_session: Session) -> None:
+    service = _make_service(db_session)
+    assert service.list_labels() == []
+
+    service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Notiz",
+            body="Zebra",
+            labels=["Zebra", "Arbeit"],
+        )
+    )
+    service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Notiz 2",
+            body="Mond",
+            labels=["Mond"],
+        )
+    )
+
+    assert [label.name for label in service.list_labels()] == ["Arbeit", "Mond", "Zebra"]
+    assert [label.name for label in service.list_labels(q="ARB")] == ["Arbeit"]
+    # Whitespace-only query behaves as unfiltered.
+    assert [label.name for label in service.list_labels(q="   ")] == ["Arbeit", "Mond", "Zebra"]
+    assert service.list_labels(q="gibt es nicht") == []
+
+
+def test_note_service_accepts_explicit_label_repository(db_session: Session) -> None:
+    service = NoteService(
+        NoteRepository(db_session),
+        label_repository=LabelRepository(db_session),
+    )
+    created = service.create_note(
+        NoteCreate(
+            note_type=NoteType.TEXT,
+            title="Explizit",
+            body="Label-Repo",
+            labels=["Explizit"],
+        )
+    )
+
+    fetched = service.get_note(created.id)
+    assert fetched is not None
+    assert [label.name for label in fetched.labels] == ["Explizit"]
+    assert [label.name for label in service.list_labels()] == ["Explizit"]

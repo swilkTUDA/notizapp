@@ -3,7 +3,9 @@
 from typing import cast
 from uuid import UUID
 
+from notizapp_backend.models.label import Label
 from notizapp_backend.models.note import ChecklistItem, Note, NoteType
+from notizapp_backend.repositories.label_repository import LabelRepository
 from notizapp_backend.repositories.note_repository import NoteRepository
 from notizapp_backend.schemas.checklist import ChecklistItemInput, ChecklistItemPatch
 from notizapp_backend.schemas.note import NoteCreate, NoteUpdate
@@ -13,6 +15,7 @@ from notizapp_backend.services.note_rules import (
     NoteValidationError,
     apply_item_patch,
     ensure_note_not_empty,
+    normalize_label_names,
     sync_checklist_items,
     utc_now,
 )
@@ -21,12 +24,27 @@ from notizapp_backend.services.note_rules import (
 class NoteService:
     """Orchestrates note and checklist CRUD while enforcing ADR-0002 invariants."""
 
-    def __init__(self, repo: NoteRepository) -> None:
+    def __init__(
+        self,
+        repo: NoteRepository,
+        label_repository: LabelRepository | None = None,
+    ) -> None:
         self._repo: NoteRepository = repo
+        self._label_repo: LabelRepository = (
+            label_repository
+            if label_repository is not None
+            # Share the exact same Session as the note repository so label
+            # upserts participate in the same transaction.
+            else LabelRepository(repo._db)
+        )
 
     def list_notes(self) -> list[Note]:
         """Return all notes, newest-updated first, with items eagerly loaded."""
         return self._repo.list_notes()
+
+    def list_labels(self, q: str | None = None) -> list[Label]:
+        """Return all labels sorted by normalized name, optionally filtered by query."""
+        return self._label_repo.list_labels(q)
 
     def get_note(self, note_id: UUID) -> Note:
         """Return the note with ``note_id`` or raise :class:`NoteNotFoundError`."""
@@ -64,6 +82,12 @@ class NoteService:
                 for position, entry in enumerate(raw_items)
             ]
 
+        # Normalize and upsert labels before constructing the note: invalid names
+        # raise before any Label row is created, and savepoint-based upserts cannot
+        # interfere with a pending Note insert.
+        label_pairs = normalize_label_names(payload.labels)
+        labels = self._label_repo.get_or_create_many(label_pairs)
+
         now = utc_now()
         note = Note(
             note_type=payload.note_type,
@@ -71,6 +95,7 @@ class NoteService:
             body=body,
             color=payload.color.value,
             items=checklist_items,
+            labels=labels,
             created_at=now,
             updated_at=now,
         )
@@ -106,6 +131,12 @@ class NoteService:
                 raise NoteValidationError("Checklist items must not be null.")
             new_items = payload.items
 
+        # Normalize labels during the validation phase: invalid names raise before
+        # any mutation or Label upsert. ``None`` means "leave labels untouched".
+        new_label_pairs: list[tuple[str, str]] | None = None
+        if payload.labels is not None:
+            new_label_pairs = normalize_label_names(payload.labels)
+
         item_count = len(new_items) if new_items is not None else len(note.items)
         ensure_note_not_empty(
             note_type=note_type,
@@ -123,6 +154,12 @@ class NoteService:
             note.body = new_body
         if payload.color is not None:
             note.color = payload.color.value
+        if new_label_pairs is not None:
+            if new_label_pairs:
+                # Flush prior note/item edits into the outer transaction before
+                # LabelRepository.get_or_create_many opens begin_nested() savepoints.
+                self._repo.flush()
+            note.labels = self._label_repo.get_or_create_many(new_label_pairs)
         note.updated_at = utc_now()
         self._repo.flush()
         self._repo.commit()
