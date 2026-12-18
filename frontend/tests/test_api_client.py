@@ -454,6 +454,174 @@ def test_malformed_200_responses_raise_backend_unavailable() -> None:
         make_client(missing_keys_list).list_notes()
 
 
+def test_list_notes_passes_query_and_label_params_and_omits_blank() -> None:
+    seen: list[dict[str, str]] = []
+    raw_queries: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/notes"
+        seen.append(dict(request.url.params))
+        raw_queries.append(request.url.query)
+        return json_response(200, [])
+
+    client = make_client(handler)
+    client.list_notes(q="milch", label="einkauf")
+    client.list_notes(q="  käse  ", label="   ")
+    client.list_notes(q="   ", label="  arbeit ")
+    client.list_notes(q="", label="   ")
+    client.list_notes()
+
+    assert seen[0] == {"q": "milch", "label": "einkauf"}
+    assert seen[1] == {"q": "käse"}
+    assert seen[2] == {"label": "arbeit"}
+    assert seen[3] == {}
+    assert raw_queries[3] == b""
+    assert seen[4] == {}
+    assert raw_queries[4] == b""
+
+
+def test_list_labels_returns_names_with_optional_q() -> None:
+    seen: list[dict[str, str]] = []
+    raw_queries: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/labels"
+        seen.append(dict(request.url.params))
+        raw_queries.append(request.url.query)
+        # Exact backend shape: list[LabelResponse] with {"id": uuid, "name": str}.
+        return json_response(
+            200,
+            [
+                {"id": "11111111-1111-1111-1111-111111111111", "name": "arbeit"},
+                {"id": "22222222-2222-2222-2222-222222222222", "name": "einkauf"},
+            ],
+        )
+
+    client = make_client(handler)
+    labels = client.list_labels()
+    assert isinstance(labels, list)
+    assert labels == ["arbeit", "einkauf"]
+    assert seen[0] == {}
+    assert raw_queries[0] == b""
+
+    labels = client.list_labels(q="  ar ")
+    assert labels == ["arbeit", "einkauf"]
+    assert seen[1] == {"q": "ar"}
+
+    labels = client.list_labels(q="   ")
+    assert labels == ["arbeit", "einkauf"]
+    assert seen[2] == {}
+    assert raw_queries[2] == b""
+
+    def plain_strings(request: httpx.Request) -> httpx.Response:
+        return json_response(200, ["arbeit", "einkauf"])
+
+    assert make_client(plain_strings).list_labels() == ["arbeit", "einkauf"]
+
+
+def test_list_labels_maps_errors_and_malformed_payloads() -> None:
+    for status_code in (500, 503):
+
+        def server_error(request: httpx.Request, code: int = status_code) -> httpx.Response:
+            return json_response(code, {"detail": "Server kaputt"})
+
+        with pytest.raises(BackendUnavailableError):
+            make_client(server_error).list_labels()
+
+    def connect_error(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    with pytest.raises(BackendUnavailableError):
+        make_client(connect_error).list_labels()
+
+    def validation_error(request: httpx.Request) -> httpx.Response:
+        return json_response(422, {"detail": "Ungueltiger Filter"})
+
+    with pytest.raises(ApiValidationError) as exc_info:
+        make_client(validation_error).list_labels()
+    assert exc_info.value.detail == "Ungueltiger Filter"
+
+    def invalid_json(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="not-json")
+
+    with pytest.raises(BackendUnavailableError, match="invalid JSON"):
+        make_client(invalid_json).list_labels()
+
+    def non_list(request: httpx.Request) -> httpx.Response:
+        return json_response(200, {"labels": ["arbeit"]})
+
+    with pytest.raises(BackendUnavailableError, match="non-list labels payload"):
+        make_client(non_list).list_labels()
+
+    for malformed in ([123], [{"other": "x"}], [{"name": 123}]):
+
+        def malformed_payload(request: httpx.Request, payload: Any = malformed) -> httpx.Response:
+            return json_response(200, payload)
+
+        with pytest.raises(BackendUnavailableError, match="malformed label entry"):
+            make_client(malformed_payload).list_labels()
+
+
+def test_create_note_includes_optional_color_and_labels() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/api/v1/notes"
+        seen.append(json.loads(request.content))
+        return json_response(201, text_note_dict(title="T", body="B"))
+
+    client = make_client(handler)
+
+    note = client.create_note(
+        "text", title="T", body="B", color="yellow", labels=["arbeit", "einkauf"]
+    )
+    assert seen[0] == {
+        "note_type": "text",
+        "title": "T",
+        "body": "B",
+        "color": "yellow",
+        "labels": ["arbeit", "einkauf"],
+    }
+    assert isinstance(note, NoteDTO)
+
+    client.create_note("text", title="T", body="B", labels=[])
+    assert seen[1]["labels"] == []
+    assert "color" not in seen[1]
+
+    client.create_note("text", title="T", body="B")
+    assert "color" not in seen[2]
+    assert "labels" not in seen[2]
+
+
+def test_update_note_includes_optional_color_and_labels() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PATCH"
+        assert request.url.path == f"/api/v1/notes/{NOTE_ID}"
+        seen.append(json.loads(request.content))
+        return json_response(200, text_note_dict())
+
+    client = make_client(handler)
+
+    client.update_note(NOTE_ID, color="blue", labels=["privat"])
+    assert seen[0] == {"color": "blue", "labels": ["privat"]}
+
+    client.update_note(NOTE_ID, labels=[])
+    assert seen[1] == {"labels": []}
+
+    client.update_note(NOTE_ID, color="default")
+    assert seen[2] == {"color": "default"}
+
+    client.update_note(NOTE_ID, title="Only")
+    assert seen[3] == {"title": "Only"}
+    assert "color" not in seen[3]
+    assert "labels" not in seen[3]
+
+
 def test_api_client_has_no_backend_imports() -> None:
     source = (
         Path(__file__).resolve().parents[1] / "src" / "notizapp_frontend" / "api_client.py"
