@@ -19,6 +19,7 @@ ALEMBIC_INI = REPO_ROOT / "alembic.ini"
 
 REV_0001 = "0001_create_notes"
 REV_0002 = "0002_add_note_color_and_labels"
+REV_0003 = "0003_expand_note_colors"
 
 
 def _make_alembic_config(db_url: str, monkeypatch: pytest.MonkeyPatch) -> Config:
@@ -36,11 +37,28 @@ def _make_alembic_config(db_url: str, monkeypatch: pytest.MonkeyPatch) -> Config
     return cfg
 
 
+ALL_NOTE_COLORS = ("default", "yellow", "green", "blue", "pink", "orange", "purple", "teal")
+NEW_NOTE_COLORS = ("orange", "purple", "teal")
+
+
+def _insert_note(conn: sa.Connection, color: str) -> str:
+    note_id = uuid4().hex
+    now = datetime.now(UTC).isoformat()
+    conn.execute(
+        sa.text(
+            "INSERT INTO notes (id, note_type, title, body, color, created_at, updated_at) "
+            "VALUES (:id, 'text', :title, NULL, :color, :now, :now)"
+        ),
+        {"id": note_id, "title": f"Notiz {color}", "color": color, "now": now},
+    )
+    return note_id
+
+
 def test_single_alembic_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The revision tree has one head chained from the initial revision."""
     cfg = _make_alembic_config("sqlite+pysqlite:///:memory:", monkeypatch)
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == [REV_0002]
+    assert script.get_heads() == [REV_0003]
 
     rev_0001 = script.get_revision(REV_0001)
     assert rev_0001 is not None
@@ -49,6 +67,10 @@ def test_single_alembic_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     rev_0002 = script.get_revision(REV_0002)
     assert rev_0002 is not None
     assert rev_0002.down_revision == REV_0001
+
+    rev_0003 = script.get_revision(REV_0003)
+    assert rev_0003 is not None
+    assert rev_0003.down_revision == REV_0002
 
 
 def test_upgrade_downgrade_upgrade_roundtrip(
@@ -96,7 +118,7 @@ def test_upgrade_downgrade_upgrade_roundtrip(
         assert notes_checks["ck_notes_note_type"]["sqltext"] == "note_type IN ('text', 'checklist')"
         assert "ck_notes_color" in notes_checks
         assert notes_checks["ck_notes_color"]["sqltext"] == (
-            "color IN ('default', 'yellow', 'green', 'blue', 'pink')"
+            "color IN ('default', 'yellow', 'green', 'blue', 'pink', 'orange', 'purple', 'teal')"
         )
 
         # checklist_items: columns, nullability, primary key, FK cascade, index, check
@@ -514,5 +536,74 @@ def test_migrated_schema_defaults_constraints_and_cascade(
             saved = session.execute(sa.select(Note)).scalars().one()
             assert saved.title == "Einkauf"
             assert saved.items[0].is_checked is False
+    finally:
+        engine.dispose()
+
+
+def test_0003_upgrade_accepts_all_note_colors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Upgrading to head allows all 8 NoteColor values and rejects unknown colors."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'colors_upgrade.db'}"
+    cfg = _make_alembic_config(db_url, monkeypatch)
+    engine = sa.create_engine(db_url)
+    try:
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            for color in ALL_NOTE_COLORS:
+                _insert_note(conn, color)
+        with engine.connect() as conn:
+            colors = sorted(row[0] for row in conn.execute(sa.text("SELECT color FROM notes")))
+        assert colors == sorted(ALL_NOTE_COLORS)
+
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            _insert_note(conn, "magenta")
+    finally:
+        engine.dispose()
+
+
+def test_0003_downgrade_remaps_new_colors_and_reupgrades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Downgrading to 0002 remaps new colors to 'default'; re-upgrading restores them."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'colors_roundtrip.db'}"
+    cfg = _make_alembic_config(db_url, monkeypatch)
+    engine = sa.create_engine(db_url)
+    try:
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            note_ids = {color: _insert_note(conn, color) for color in ("yellow", *NEW_NOTE_COLORS)}
+
+        engine.dispose()
+        command.downgrade(cfg, REV_0002)
+
+        with engine.connect() as conn:
+            rows = {row[0]: row[1] for row in conn.execute(sa.text("SELECT id, color FROM notes"))}
+        assert len(rows) == 4
+        assert rows[note_ids["yellow"]] == "yellow"
+        for color in NEW_NOTE_COLORS:
+            assert rows[note_ids[color]] == "default"
+
+        notes_checks = {
+            chk["name"]: chk for chk in sa.inspect(engine).get_check_constraints("notes")
+        }
+        assert notes_checks["ck_notes_color"]["sqltext"] == (
+            "color IN ('default', 'yellow', 'green', 'blue', 'pink')"
+        )
+
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            _insert_note(conn, "orange")
+
+        engine.dispose()
+        command.upgrade(cfg, "head")
+
+        with engine.begin() as conn:
+            _insert_note(conn, "teal")
+        notes_checks = {
+            chk["name"]: chk for chk in sa.inspect(engine).get_check_constraints("notes")
+        }
+        assert notes_checks["ck_notes_color"]["sqltext"] == (
+            "color IN ('default', 'yellow', 'green', 'blue', 'pink', 'orange', 'purple', 'teal')"
+        )
     finally:
         engine.dispose()
