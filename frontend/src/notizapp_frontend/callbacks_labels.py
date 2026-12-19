@@ -1,12 +1,19 @@
 """Dash callbacks for the editor modal draft labels and datalist autocomplete (issue #84).
 
-Wires the ``editor-add-label-btn`` button and the pattern-matching
-``remove-draft-label-btn`` chips from ``modals.py`` to the pure helpers in
-``label_helpers.py`` and the ``draft-labels-store``/``available-labels-store``
-components. The label input and the draft-label store are deliberately
-registered as ``State`` (never ``Input``) in the mutation callback
-(``_handle_label_mutation``) so typing inside the modal never triggers a
-re-render and never loses input focus.
+Wires the ``editor-add-label-btn`` button, the ``editor-label-input`` Enter
+submission (``n_submit``), the live dual-action suggestion buttons
+(``label-suggestion-add`` / ``label-suggestion-prefill`` from issue #137),
+and the pattern-matching ``remove-draft-label-btn`` chips from ``modals.py``
+to the pure helpers in ``label_helpers.py`` and the
+``draft-labels-store``/``available-labels-store`` components. All label
+mutations flow through the single-owner mutation callback
+(``_handle_label_mutation``): manual adds and Enter submissions resolve
+their canonical casing via ``canonical_label_name`` against the cached
+``available-labels-store`` labels, suggestion-add clicks attach the clicked
+label, and prefill clicks copy it into the input as a template. The label
+input ``value`` and the stores are deliberately registered as ``State``
+(never ``Input``) in the mutation callback so typing inside the modal never
+triggers a re-render and never loses input focus.
 
 The live suggestions callback (issue #137) separately watches
 ``editor-label-input.value`` and only re-renders
@@ -28,6 +35,7 @@ from dash.exceptions import PreventUpdate
 from notizapp_frontend.label_helpers import (
     add_draft_label,
     build_label_datalist_options,
+    canonical_label_name,
     has_exact_label_match,
     remove_draft_label,
     suggest_labels,
@@ -48,13 +56,14 @@ LABEL_SUGGESTION_PREFILL_TYPE: Final = "label-suggestion-prefill"
 LABEL_PREFILL_TOOLTIP: Final = "Als Vorlage übernehmen"
 
 
-def _normalize_string_list(values: list[str] | None) -> list[str]:
+def _normalize_string_list(values: Sequence[str] | None) -> list[str]:
     """Return a fresh list containing only the string entries of ``values``.
 
-    Non-list or ``None`` inputs yield ``[]``. The result is always a new
-    list, so caller-owned lists are never mutated in place.
+    Non-sequence, ``str``/``bytes``, or ``None`` inputs yield ``[]``. The
+    result is always a new list, so caller-owned sequences are never
+    mutated in place.
     """
-    if isinstance(values, list):
+    if isinstance(values, Sequence) and not isinstance(values, (str, bytes)):
         return [item for item in values if isinstance(item, str)]
     return []
 
@@ -63,30 +72,68 @@ def mutate_draft_labels(
     triggered_id: Any,
     input_value: str | None,
     current_labels: list[str] | None,
+    known_labels: Sequence[str] | None = None,
 ) -> tuple[list[str], str, str]:
     """Apply the triggered draft-label action after normalizing the inputs.
 
     Returns ``(labels, input_value, feedback)``:
 
-    - ``editor-add-label-btn``: validates and appends the trimmed input via
+    - ``editor-add-label-btn`` or ``editor-label-input`` (Enter submission):
+      resolves the canonical casing of the trimmed input via
+      ``canonical_label_name`` against ``known_labels`` so case-insensitive
+      exact matches reuse the existing spelling, then appends it via
       ``add_draft_label``. On success the input and feedback are cleared;
       on failure the typed input is preserved and the German validation
       message is surfaced as feedback.
+    - ``{"type": "label-suggestion-add", "label": name}``: attaches the
+      clicked suggestion (including the explicit German create-new button)
+      with canonical casing from ``known_labels`` and clears the input.
+      Non-string labels are safe no-ops; validation errors (e.g. the
+      5-label limit or a blank label) preserve the input and surface the
+      German message.
+    - ``{"type": "label-suggestion-prefill", "label": name}``: copies the
+      clicked label string into the input value as a template for a similar
+      label, leaving ``current_labels`` untouched and clearing stale
+      feedback. Non-string or blank labels are safe no-ops.
     - ``{"type": "remove-draft-label-btn", "index": ...}``: removes the
       clicked chip by integer position (bounds-checked, ``bool`` rejected)
       or by string label name via ``remove_draft_label`` and clears the
       feedback. Out-of-range or malformed indices are safe no-ops.
     - Unrecognized, ``None``, or malformed triggers: unchanged labels, the
       raw input value, and empty feedback.
+
+    ``known_labels`` defaults to ``None`` (no canonical casing resolution),
+    so existing three-argument callers keep working unchanged.
     """
     labels = _normalize_string_list(current_labels)
     raw_input = input_value if isinstance(input_value, str) else ""
+    known = _normalize_string_list(known_labels)
 
-    if triggered_id == EDITOR_ADD_LABEL_BTN_ID:
-        updated_labels, error = add_draft_label(labels, raw_input)
+    if triggered_id in (EDITOR_ADD_LABEL_BTN_ID, EDITOR_LABEL_INPUT_ID):
+        candidate = canonical_label_name(raw_input, known)
+        updated_labels, error = add_draft_label(labels, candidate)
         if error is not None:
             return (updated_labels, raw_input, error)
         return (updated_labels, "", "")
+
+    if isinstance(triggered_id, Mapping) and triggered_id.get("type") == LABEL_SUGGESTION_ADD_TYPE:
+        raw_label = triggered_id.get("label")
+        if not isinstance(raw_label, str):
+            return (labels, raw_input, "")
+        candidate = canonical_label_name(raw_label, known)
+        updated_labels, error = add_draft_label(labels, candidate)
+        if error is not None:
+            return (updated_labels, raw_input, error)
+        return (updated_labels, "", "")
+
+    if (
+        isinstance(triggered_id, Mapping)
+        and triggered_id.get("type") == LABEL_SUGGESTION_PREFILL_TYPE
+    ):
+        raw_label = triggered_id.get("label")
+        if isinstance(raw_label, str) and raw_label.strip():
+            return (labels, raw_label, "")
+        return (labels, raw_input, "")
 
     if (
         isinstance(triggered_id, Mapping)
@@ -208,29 +255,46 @@ def render_label_suggestions(
 
 
 def _has_positive_click(triggered: Sequence[Mapping[str, Any]] | None) -> bool:
-    """Return True only when the trigger carries a strictly positive click count.
+    """Return True only when a trigger entry carries a strictly positive click count.
 
-    Re-renders of ``editor-labels-container`` mount fresh pattern-matching
-    buttons whose ``ctx.triggered`` entries have ``value=0`` or ``None``;
-    checking the trigger value (not raw ``n_clicks`` arguments) reliably
-    ignores those zero-click renders.
+    Re-renders of ``editor-label-suggestions`` and ``editor-labels-container``
+    mount fresh pattern-matching buttons whose ``ctx.triggered`` entries have
+    ``value=0`` or ``None``; checking the trigger values (not raw
+    ``n_clicks``/``n_submit`` arguments) reliably ignores those zero-click
+    renders. At least one entry with a positive integer value is required.
     """
     if not triggered:
         return False
-    value = triggered[0].get("value")
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+    for entry in triggered:
+        value = entry.get("value")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return True
+    return False
 
 
 def _handle_label_mutation(
     _add_clicks: int | None,
-    _remove_clicks: list[int | None] | None,
+    _input_submit: int | None,
+    _suggestion_add_clicks: Sequence[int | None] | None,
+    _suggestion_prefill_clicks: Sequence[int | None] | None,
+    _remove_clicks: Sequence[int | None] | None,
     input_value: str | None,
-    draft_labels: list[str] | None,
+    current_labels: list[str] | None,
+    available_labels: list[str] | None = None,
 ) -> tuple[list[str], str, str]:
-    """Callback handler writing ``draft-labels-store.data``."""
+    """Single-owner callback handler writing ``draft-labels-store.data``.
+
+    Handles manual add, Enter submission (``n_submit``),
+    ``label-suggestion-add`` and ``label-suggestion-prefill`` clicks, and
+    badge removal by delegating to :func:`mutate_draft_labels`, resolving
+    canonical casing against the cached ``available-labels-store`` labels.
+    Raises ``PreventUpdate`` for spurious triggers (missing ``triggered_id``
+    or zero/None ``n_clicks``/``n_submit`` values from dynamic ``ALL``
+    suggestion re-renders while typing).
+    """
     if ctx.triggered_id is None or not _has_positive_click(ctx.triggered):
         raise PreventUpdate
-    return mutate_draft_labels(ctx.triggered_id, input_value, draft_labels)
+    return mutate_draft_labels(ctx.triggered_id, input_value, current_labels, available_labels)
 
 
 def _render_label_controls(
@@ -255,11 +319,16 @@ def register_label_callbacks(app: Dash) -> None:
 
     Registers exactly three callbacks:
 
-    1. A mutation callback writing ``draft-labels-store.data`` plus the
-       label input value and feedback (``allow_duplicate=True``,
-       ``prevent_initial_call=True``) triggered by the add button and the
-       pattern-matching remove buttons, reading the input and the store
-       strictly as ``State`` to prevent focus loss and phantom re-renders.
+    1. The single-owner mutation callback (``_handle_label_mutation``)
+       writing ``draft-labels-store.data`` plus the label input value and
+       feedback (``allow_duplicate=True``, ``prevent_initial_call=True``),
+       triggered by the add button, the input's Enter submission
+       (``n_submit``), the ``label-suggestion-add`` and
+       ``label-suggestion-prefill`` pattern-matching buttons, and the
+       pattern-matching remove buttons. It reads the input value and both
+       stores strictly as ``State`` to prevent focus loss and phantom
+       re-renders, and resolves canonical label casing via
+       ``available-labels-store.data``.
     2. A render callback mapping ``draft-labels-store.data`` and
        ``available-labels-store.data`` to ``editor-labels-container.children``
        and ``editor-label-datalist.children``.
@@ -276,11 +345,15 @@ def register_label_callbacks(app: Dash) -> None:
         Output(EDITOR_LABEL_FEEDBACK_ID, "children", allow_duplicate=True),
         [
             Input(EDITOR_ADD_LABEL_BTN_ID, "n_clicks"),
+            Input(EDITOR_LABEL_INPUT_ID, "n_submit"),
+            Input({"type": LABEL_SUGGESTION_ADD_TYPE, "label": ALL}, "n_clicks"),
+            Input({"type": LABEL_SUGGESTION_PREFILL_TYPE, "label": ALL}, "n_clicks"),
             Input({"type": REMOVE_DRAFT_LABEL_BTN_TYPE, "index": ALL}, "n_clicks"),
         ],
         [
             State(EDITOR_LABEL_INPUT_ID, "value"),
             State(DRAFT_LABELS_STORE_ID, "data"),
+            State(AVAILABLE_LABELS_STORE_ID, "data"),
         ],
         prevent_initial_call=True,
     )(_handle_label_mutation)
