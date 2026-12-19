@@ -46,3 +46,58 @@ App settings use the `NOTIZAPP_` prefix (backend via `pydantic-settings`); `make
 
 Without `NOTIZAPP_DATABASE_URL` the backend uses an in-memory SQLite database,
 so data is lost on every restart. Set `NOTIZAPP_DATABASE_URL` for persistent data.
+
+## Common Tasks
+
+**Create a text note**
+- Click `Neue Textnotiz` on the start page.
+- Fill the dialog, click `Speichern`; `Abbrechen` returns to the start page.
+
+**Create a checklist**
+- Click `Neue Checkliste`, then add entries with `Eintrag hinzufügen`.
+
+**Labels and color**
+- Type a label, click `Hinzufügen`.
+- Pick a color under `Farbe`.
+
+**Search and filter**
+- Search via `Notizen durchsuchen`; filter via `Nach Label filtern`.
+
+**Edit a note**
+- Click `Bearbeiten` on the note card.
+
+**Delete a note**
+- Click `Löschen`, then confirm in `Notiz wirklich löschen?`.
+
+Creating a note:
+
+```mermaid
+flowchart LR
+    S["Start page"] --> D["New note dialog"]
+    D -->|"Speichern"| C["Note card"]
+    D -->|"Abbrechen"| S
+```
+
+## Operations
+
+Deployment facts (manifests live in another repository):
+
+| Fact | Value |
+| :--- | :--- |
+| Namespace | `apps` |
+| Backend | Deployment `notizapp-backend`, port 8001; init container `migrate` runs `alembic upgrade head` |
+| Frontend | Deployment `notizapp-frontend`, Gunicorn, port 8050, Service port 80 |
+| Database | PostgreSQL 16 |
+| Local URL | http://notizapp.192.168.64.2.nip.io (HTTP only, no HTTPS) |
+
+- Argo CD applies the manifests from `swilkTUDA/argocd-apps` under `apps/notizapp`.
+- Green commits on `main` are built and rolled out by the software factory.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| :--- | :--- | :--- |
+| Banner `Das Backend ist derzeit nicht erreichbar` | Backend down or URL wrong | Check `NOTIZAPP_BACKEND_URL` |
+| `/ready` answers 503 `database unavailable` | Database unreachable | Check `NOTIZAPP_DATABASE_URL` |
+| Notes disappear after a backend restart | In-memory SQLite default | Set `NOTIZAPP_DATABASE_URL` to PostgreSQL |
+| The `https://` address does not load | The app serves HTTP only | Use `http://notizapp.192.168.64.2.nip.io` |
