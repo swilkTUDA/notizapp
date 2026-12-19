@@ -629,3 +629,168 @@ def test_register_editor_save_callback_wires_color_and_labels_states() -> None:
             "labels": ["Idee"],
         }
     ]
+
+
+_ALL_COLORS: tuple[str, ...] = (
+    "default",
+    "yellow",
+    "green",
+    "blue",
+    "pink",
+    "orange",
+    "purple",
+    "teal",
+)
+
+
+@pytest.mark.parametrize("color", _ALL_COLORS)
+def test_save_create_forwards_selected_color(color: str) -> None:
+    client = _FakeClient()
+
+    result = save_editor_action(
+        client, _CREATE_MODAL, "Titel", "Inhalt", [], [], [], 0, color=color, labels=[]
+    )
+
+    assert result == (False, False, "", 1, None)
+    assert client.create_calls == [
+        {
+            "note_type": "text",
+            "title": "Titel",
+            "body": "Inhalt",
+            "items": None,
+            "color": color,
+            "labels": [],
+        }
+    ]
+
+
+def test_save_create_checklist_persists_orange() -> None:
+    client = _FakeClient()
+    modal_state = {"mode": "create", "note_type": "checklist", "note_id": None}
+    draft_items = [{"id": None, "text": "Milch", "is_checked": False}]
+
+    result = save_editor_action(
+        client,
+        modal_state,
+        "Einkauf",
+        None,
+        draft_items,
+        ["Milch"],
+        [False],
+        0,
+        color="orange",
+        labels=[],
+    )
+
+    assert result == (False, False, "", 1, None)
+    assert client.create_calls[0]["color"] == "orange"
+    assert client.create_calls[0]["items"] == [{"id": None, "text": "Milch", "is_checked": False}]
+
+
+def test_save_edit_text_note_persists_teal() -> None:
+    client = _FakeClient()
+    modal_state = {"mode": "edit", "note_type": "text", "note_id": "note-9"}
+
+    result = save_editor_action(
+        client, modal_state, "Neu", "Inhalt", [], [], [], 0, color="teal", labels=["Arbeit"]
+    )
+
+    assert result == (False, False, "", 1, None)
+    assert client.update_calls == [
+        {
+            "note_id": "note-9",
+            "title": "Neu",
+            "body": "Inhalt",
+            "items": None,
+            "color": "teal",
+            "labels": ["Arbeit"],
+        }
+    ]
+    assert client.create_calls == []
+
+
+def test_save_edit_checklist_note_persists_orange() -> None:
+    client = _FakeClient()
+    modal_state = {"mode": "edit", "note_type": "checklist", "note_id": "note-9"}
+    draft_items = [{"id": "item-1", "text": "Milch", "is_checked": True}]
+
+    result = save_editor_action(
+        client,
+        modal_state,
+        "Liste",
+        None,
+        draft_items,
+        ["Milch"],
+        [True],
+        0,
+        color="orange",
+        labels=[],
+    )
+
+    assert result == (False, False, "", 1, None)
+    assert client.update_calls[0]["color"] == "orange"
+    assert client.update_calls[0]["note_id"] == "note-9"
+    assert client.update_calls[0]["items"] == [
+        {"id": "item-1", "text": "Milch", "is_checked": True}
+    ]
+
+
+@pytest.mark.parametrize("raw_color", [None, "", "   "])
+def test_save_create_falls_back_to_default_color(raw_color: str | None) -> None:
+    client = _FakeClient()
+
+    save_editor_action(
+        client,
+        _CREATE_MODAL,
+        "Titel",
+        "Inhalt",
+        [],
+        [],
+        [],
+        0,
+        color=raw_color,
+        labels=[],
+    )
+
+    assert client.create_calls[0]["color"] == DEFAULT_NOTE_COLOR == "default"
+
+
+def test_save_edit_falls_back_to_default_color_when_none() -> None:
+    client = _FakeClient()
+    modal_state = {"mode": "edit", "note_type": "text", "note_id": "note-9"}
+
+    save_editor_action(client, modal_state, "Neu", "Inhalt", [], [], [], 0, color=None, labels=[])
+
+    assert client.update_calls[0]["color"] == "default"
+
+
+def test_save_strips_whitespace_around_color() -> None:
+    client = _FakeClient()
+
+    save_editor_action(
+        client,
+        _CREATE_MODAL,
+        "Titel",
+        "Inhalt",
+        [],
+        [],
+        [],
+        0,
+        color="  teal  ",
+        labels=[],
+    )
+
+    assert client.create_calls[0]["color"] == "teal"
+
+
+def test_register_editor_save_callback_reads_editor_color_store() -> None:
+    app = Dash(__name__)
+    app.layout = build_layout()
+
+    register_editor_save_callback(app, _FakeClient())
+
+    states: list[dict[str, Any]] = [
+        state for entry in app.callback_map.values() for state in entry.get("state", [])
+    ]
+    color_states = [state for state in states if state.get("id") == "editor-color-store"]
+    assert color_states == [{"id": "editor-color-store", "property": "data"}]
