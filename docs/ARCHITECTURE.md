@@ -40,6 +40,8 @@ flowchart LR
 ## Specifications & ADRs
 
 - [Spec 001: Text Notes and Checklists](specs/001-text-notes-and-checklists.md)
+- [Spec 002: Labels, Note Colors, Global Search, and Label Filtering](specs/002-labels-colors-search-and-filtering.md)
 - [ADR-0001: Relational Notes and Checklist Data Model](adr/0001-relational-notes-and-checklist-model.md)
 - [ADR-0002: Notes REST API and Validation Contract](adr/0002-notes-rest-api-and-validation-contract.md)
 - [ADR-0003: Pure-Python Dash UI and HTTP Client Boundary](adr/0003-dash-pure-python-ui-and-http-boundary.md)
+- [ADR-0004: Note Labels, Colors, and Server-Side Filtering](adr/0004-note-labels-colors-and-server-side-filtering.md)
