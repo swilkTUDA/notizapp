@@ -15,7 +15,7 @@ flowchart LR
 
 ## Architectural Boundaries
 
-1. **No JavaScript toolchain**: The UI is built exclusively with Python (`dash`, `dash-bootstrap-components`). No `package.json`, Node.js, React, or npm build step.
+1. **No JavaScript toolchain**: The UI is built exclusively with Python (`dash`, `dash-bootstrap-components`). No `package.json`, Node.js, React, or npm build step. The editor modal renders a pure-Python visual 8-color circular swatch picker (`render_color_picker()` in `notizapp_frontend/modals.py`), backed by `dcc.Store(id="editor-color-store")` and `html.Div(id="editor-color-picker")`, using the `notizapp_frontend.colors` palette helpers with accessible German ARIA labels and a `Farbe: <Name>` readout.
 2. **Strict HTTP frontend/backend boundary**: `frontend/` must never import `notizapp_backend`. All communication goes through `notizapp_frontend.api_client.NotizappClient` using `httpx`.
 3. **Layered backend (`api` → `services` → `repositories` → `models`)**:
    - `api/v1/`: FastAPI routers, dependency injection, HTTP status mapping. Contains no SQL.

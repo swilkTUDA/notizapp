@@ -5,7 +5,77 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
-from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_options
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_label, color_palette
+
+
+def render_color_picker(selected_color: str = DEFAULT_NOTE_COLOR) -> html.Div:
+    """Render the visual 8-color swatch picker with a German active readout.
+
+    Pure-Python Dash components (ADR-0003): one circular ``html.Button`` swatch
+    per :func:`notizapp_frontend.colors.color_palette` entry with the real hex
+    background, German ``title``/``aria-label`` (``"Farbe: <Name>"``), and
+    ``aria-pressed`` state. The active swatch adds non-color-only cues: a
+    high-contrast ``#212529`` border ring, a ``✓`` glyph, and a German readout
+    span. Unknown ``selected_color`` values fall back to ``DEFAULT_NOTE_COLOR``.
+    """
+    palette = color_palette()
+    valid_keys = {entry[0] for entry in palette}
+    active_color = selected_color if selected_color in valid_keys else DEFAULT_NOTE_COLOR
+
+    swatches: list[html.Button] = []
+    for key, label, hex_color in palette:
+        is_active = key == active_color
+        aria_text = f"Farbe: {label}"
+        style: dict[str, str] = {
+            "width": "2rem",
+            "height": "2rem",
+            "borderRadius": "50%",
+            "backgroundColor": hex_color,
+            "border": "2px solid #212529" if is_active else "1px solid #6c757d",
+            "padding": "0",
+            "display": "inline-flex",
+            "alignItems": "center",
+            "justifyContent": "center",
+            "cursor": "pointer",
+            "fontWeight": "700",
+            "fontSize": "0.9rem",
+            "lineHeight": "1",
+            "color": "#212529",
+        }
+        if is_active:
+            style["boxShadow"] = "0 0 0 2px #ffffff, 0 0 0 4px #212529"
+        aria: dict[str, Any] = {
+            "aria-label": aria_text,
+            "aria-pressed": "true" if is_active else "false",
+        }
+        swatches.append(
+            html.Button(
+                "✓" if is_active else "",
+                id={"type": "editor-color-swatch", "color": key},
+                type="button",
+                n_clicks=0,
+                title=aria_text,
+                style=style,
+                **aria,
+            )
+        )
+
+    group_aria: dict[str, Any] = {"aria-label": "Farbe auswählen"}
+    return html.Div(
+        children=[
+            html.Div(
+                className="d-flex flex-wrap align-items-center gap-2",
+                role="group",
+                children=swatches,
+                **group_aria,
+            ),
+            html.Span(
+                f"Farbe: {color_label(active_color)}",
+                id="editor-color-readout",
+                className="small text-muted d-block mt-2",
+            ),
+        ]
+    )
 
 
 def build_editor_modal() -> dbc.Modal:
@@ -64,14 +134,15 @@ def build_editor_modal() -> dbc.Modal:
                         children=[
                             dbc.Label(
                                 "Farbe",
-                                html_for="editor-color-input",
                                 className="form-label fw-semibold d-block",
                             ),
-                            dbc.RadioItems(
-                                id="editor-color-input",
-                                options=color_options(),
-                                value=DEFAULT_NOTE_COLOR,
-                                inline=True,
+                            dcc.Store(
+                                id="editor-color-store",
+                                data=DEFAULT_NOTE_COLOR,
+                            ),
+                            html.Div(
+                                id="editor-color-picker",
+                                children=render_color_picker(DEFAULT_NOTE_COLOR),
                             ),
                         ],
                     ),

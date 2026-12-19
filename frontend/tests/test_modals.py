@@ -6,10 +6,11 @@ from typing import Any
 import dash_bootstrap_components as dbc
 from dash import dcc, html
 
-from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_options
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_label, color_palette
 from notizapp_frontend.modals import (
     build_delete_modal,
     build_editor_modal,
+    render_color_picker,
     render_draft_items,
     render_draft_labels,
 )
@@ -163,12 +164,12 @@ def test_render_draft_items_empty_and_missing_fields() -> None:
 def test_build_editor_modal_color_and_label_controls() -> None:
     modal = build_editor_modal()
 
-    color_input = _find_by_id(modal, "editor-color-input")
-    assert isinstance(color_input, dbc.RadioItems)
-    assert color_input.value == DEFAULT_NOTE_COLOR == "default"
-    assert color_input.options == color_options()
-    assert len(color_input.options) == 8
-    assert color_input.inline is True
+    color_store = _find_by_id(modal, "editor-color-store")
+    assert isinstance(color_store, dcc.Store)
+    assert color_store.data == DEFAULT_NOTE_COLOR == "default"
+
+    color_picker = _find_by_id(modal, "editor-color-picker")
+    assert isinstance(color_picker, html.Div)
 
     datalist = _find_by_id(modal, "editor-label-datalist")
     assert isinstance(datalist, html.Datalist)
@@ -205,8 +206,111 @@ def test_build_editor_modal_color_and_label_controls() -> None:
         wrapper = _find_by_id(modal, wrapper_id)
         for comp in _iter_components(wrapper):
             wrapper_ids.add(getattr(comp, "id", None))
-    assert "editor-color-input" not in wrapper_ids
     assert "editor-label-input" not in wrapper_ids
+
+    modal_ids = {
+        comp_id
+        for comp in _iter_components(modal)
+        if isinstance(comp_id := getattr(comp, "id", None), str)
+    }
+    assert "editor-color-input" not in modal_ids
+
+
+def test_render_color_picker_teal_selection() -> None:
+    picker = render_color_picker("teal")
+    assert isinstance(picker, html.Div)
+
+    palette = color_palette()
+    assert len(palette) == 8
+
+    by_key: dict[str, html.Button] = {}
+    for key, label, hex_color in palette:
+        swatch = _find_by_id(picker, {"type": "editor-color-swatch", "color": key})
+        assert isinstance(swatch, html.Button)
+        assert swatch.type == "button"
+        assert swatch.n_clicks == 0
+        assert swatch.style["backgroundColor"] == hex_color
+        assert swatch.style["borderRadius"] == "50%"
+        assert swatch.title == f"Farbe: {label}"
+        assert getattr(swatch, "aria-label") == f"Farbe: {label}"
+        by_key[key] = swatch
+    assert len(by_key) == 8
+
+    teal = by_key["teal"]
+    assert teal.children == "✓"
+    assert getattr(teal, "aria-pressed") == "true"
+    assert "#212529" in teal.style["border"]
+
+    for key, swatch in by_key.items():
+        if key == "teal":
+            continue
+        assert swatch.children == ""
+        assert getattr(swatch, "aria-pressed") == "false"
+        assert swatch.style["border"] != ""
+
+    readout = _find_by_id(picker, "editor-color-readout")
+    assert readout.children == f"Farbe: {color_label('teal')}"
+
+
+def test_render_color_picker_default_and_white_swatch_border() -> None:
+    picker = render_color_picker()
+
+    default_swatch = _find_by_id(picker, {"type": "editor-color-swatch", "color": "default"})
+    assert default_swatch.children == "✓"
+    assert getattr(default_swatch, "aria-pressed") == "true"
+    assert default_swatch.style["backgroundColor"] == "#ffffff"
+    assert "#212529" in default_swatch.style["border"]
+
+    readout = _find_by_id(picker, "editor-color-readout")
+    assert readout.children == f"Farbe: {color_label(DEFAULT_NOTE_COLOR)}"
+
+    yellow_picker = render_color_picker("yellow")
+    white_swatch = _find_by_id(yellow_picker, {"type": "editor-color-swatch", "color": "default"})
+    assert white_swatch.style["border"] == "1px solid #6c757d"
+
+
+def test_render_color_picker_unknown_color_falls_back_to_default() -> None:
+    picker = render_color_picker("unknown-color")
+
+    default_swatch = _find_by_id(picker, {"type": "editor-color-swatch", "color": "default"})
+    assert default_swatch.children == "✓"
+    assert getattr(default_swatch, "aria-pressed") == "true"
+
+    for key, _label, _hex_code in color_palette():
+        if key == DEFAULT_NOTE_COLOR:
+            continue
+        swatch = _find_by_id(picker, {"type": "editor-color-swatch", "color": key})
+        assert swatch.children == ""
+        assert getattr(swatch, "aria-pressed") == "false"
+
+    readout = _find_by_id(picker, "editor-color-readout")
+    assert readout.children == f"Farbe: {color_label(DEFAULT_NOTE_COLOR)}"
+
+
+def test_build_editor_modal_color_picker_and_store() -> None:
+    modal = build_editor_modal()
+
+    color_store = _find_by_id(modal, "editor-color-store")
+    assert isinstance(color_store, dcc.Store)
+    assert color_store.data == DEFAULT_NOTE_COLOR
+
+    color_picker = _find_by_id(modal, "editor-color-picker")
+    assert isinstance(color_picker, html.Div)
+
+    for key, _label, _hex_code in color_palette():
+        swatch = _find_by_id(color_picker, {"type": "editor-color-swatch", "color": key})
+        assert isinstance(swatch, html.Button)
+
+    active = _find_by_id(color_picker, {"type": "editor-color-swatch", "color": DEFAULT_NOTE_COLOR})
+    assert active.children == "✓"
+    assert getattr(active, "aria-pressed") == "true"
+
+    modal_ids = {
+        comp_id
+        for comp in _iter_components(modal)
+        if isinstance(comp_id := getattr(comp, "id", None), str)
+    }
+    assert "editor-color-input" not in modal_ids
 
 
 def test_render_draft_labels_renders_removable_chips() -> None:
