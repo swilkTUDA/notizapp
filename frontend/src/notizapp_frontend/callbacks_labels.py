@@ -4,8 +4,16 @@ Wires the ``editor-add-label-btn`` button and the pattern-matching
 ``remove-draft-label-btn`` chips from ``modals.py`` to the pure helpers in
 ``label_helpers.py`` and the ``draft-labels-store``/``available-labels-store``
 components. The label input and the draft-label store are deliberately
-registered as ``State`` (never ``Input``) so typing inside the modal never
-triggers a re-render and never loses input focus.
+registered as ``State`` (never ``Input``) in the mutation callback
+(``_handle_label_mutation``) so typing inside the modal never triggers a
+re-render and never loses input focus.
+
+The live suggestions callback (issue #137) separately watches
+``editor-label-input.value`` and only re-renders
+``editor-label-suggestions.children`` — it never re-renders or writes the
+input itself, so focus is preserved while dual-action suggestions (add,
+template prefill, and an explicit German create-new action) update as the
+user types.
 
 Pure Python per ADR-0003: no JavaScript, no imports from ``notizapp_backend``.
 """
@@ -20,7 +28,9 @@ from dash.exceptions import PreventUpdate
 from notizapp_frontend.label_helpers import (
     add_draft_label,
     build_label_datalist_options,
+    has_exact_label_match,
     remove_draft_label,
+    suggest_labels,
 )
 from notizapp_frontend.modals import render_draft_labels
 
@@ -32,6 +42,10 @@ EDITOR_LABELS_CONTAINER_ID: Final = "editor-labels-container"
 EDITOR_LABEL_DATALIST_ID: Final = "editor-label-datalist"
 EDITOR_LABEL_INPUT_ID: Final = "editor-label-input"
 EDITOR_LABEL_FEEDBACK_ID: Final = "editor-label-feedback"
+EDITOR_LABEL_SUGGESTIONS_ID: Final = "editor-label-suggestions"
+LABEL_SUGGESTION_ADD_TYPE: Final = "label-suggestion-add"
+LABEL_SUGGESTION_PREFILL_TYPE: Final = "label-suggestion-prefill"
+LABEL_PREFILL_TOOLTIP: Final = "Als Vorlage übernehmen"
 
 
 def _normalize_string_list(values: list[str] | None) -> list[str]:
@@ -109,6 +123,90 @@ def render_label_controls(
     return (chips, options)
 
 
+def render_label_suggestions(
+    query: str | None,
+    known_labels: list[str] | None,
+    selected_labels: list[str] | None,
+) -> list[Any]:
+    """Render live dual-action label suggestion rows for the typed ``query``.
+
+    Each label returned by :func:`label_helpers.suggest_labels` (already
+    excluding ``selected_labels`` case-insensitively) becomes an ``html.Div``
+    row with:
+
+    * a primary add button ``{"type": "label-suggestion-add", "label": name}``
+      showing the label name with a German ``aria-label``, and
+    * a template prefill button ``{"type": "label-suggestion-prefill",
+      "label": name}`` (``↗``) with ``title="Als Vorlage übernehmen"`` and a
+      German ``aria-label``.
+
+    When ``query.strip()`` is non-empty and not an exact case-insensitive
+    match against ``known_labels`` or ``selected_labels``, an explicit German
+    create-new button ``'Neu erstellen: „<trimmed>“'`` (id
+    ``{"type": "label-suggestion-add", "label": trimmed}``) is appended.
+    ``None``/malformed inputs normalize safely to ``[]`` and caller-owned
+    lists are never mutated.
+    """
+    raw_query = query if isinstance(query, str) else ""
+    trimmed = raw_query.strip()
+    normalized_known = _normalize_string_list(known_labels)
+    normalized_selected = _normalize_string_list(selected_labels)
+
+    suggestions = suggest_labels(trimmed, normalized_known, normalized_selected)
+
+    rows: list[Any] = []
+    for name in suggestions:
+        add_aria: dict[str, Any] = {"aria-label": f"Label „{name}“ hinzufügen"}
+        prefill_aria: dict[str, Any] = {"aria-label": f"„{name}“ als Vorlage übernehmen"}
+        rows.append(
+            html.Div(
+                className="d-flex align-items-center gap-1 py-1",
+                children=[
+                    html.Button(
+                        name,
+                        id={"type": LABEL_SUGGESTION_ADD_TYPE, "label": name},
+                        type="button",
+                        n_clicks=0,
+                        className="btn btn-light btn-sm flex-grow-1 text-start",
+                        **add_aria,
+                    ),
+                    html.Button(
+                        "↗",
+                        id={"type": LABEL_SUGGESTION_PREFILL_TYPE, "label": name},
+                        type="button",
+                        n_clicks=0,
+                        className="btn btn-outline-secondary btn-sm",
+                        title=LABEL_PREFILL_TOOLTIP,
+                        **prefill_aria,
+                    ),
+                ],
+            )
+        )
+
+    if (
+        trimmed
+        and not has_exact_label_match(trimmed, normalized_known)
+        and not has_exact_label_match(trimmed, normalized_selected)
+    ):
+        create_aria: dict[str, Any] = {"aria-label": f"Neues Label „{trimmed}“ erstellen"}
+        rows.append(
+            html.Div(
+                className="d-flex align-items-center pt-1",
+                children=[
+                    html.Button(
+                        f"Neu erstellen: „{trimmed}“",
+                        id={"type": LABEL_SUGGESTION_ADD_TYPE, "label": trimmed},
+                        type="button",
+                        n_clicks=0,
+                        className="btn btn-outline-primary btn-sm w-100 text-start",
+                        **create_aria,
+                    ),
+                ],
+            )
+        )
+    return rows
+
+
 def _has_positive_click(triggered: Sequence[Mapping[str, Any]] | None) -> bool:
     """Return True only when the trigger carries a strictly positive click count.
 
@@ -143,10 +241,19 @@ def _render_label_controls(
     return render_label_controls(draft_labels, available_labels)
 
 
-def register_label_callbacks(app: Dash) -> None:
-    """Register the draft label mutation and render callbacks on `app`.
+def _render_label_suggestions(
+    query: str | None,
+    available_labels: list[str] | None,
+    draft_labels: list[str] | None,
+) -> list[Any]:
+    """Callback handler rendering live dual-action label suggestions."""
+    return render_label_suggestions(query, available_labels, draft_labels)
 
-    Registers exactly two callbacks:
+
+def register_label_callbacks(app: Dash) -> None:
+    """Register the draft label mutation, render, and suggestions callbacks on `app`.
+
+    Registers exactly three callbacks:
 
     1. A mutation callback writing ``draft-labels-store.data`` plus the
        label input value and feedback (``allow_duplicate=True``,
@@ -156,6 +263,12 @@ def register_label_callbacks(app: Dash) -> None:
     2. A render callback mapping ``draft-labels-store.data`` and
        ``available-labels-store.data`` to ``editor-labels-container.children``
        and ``editor-label-datalist.children``.
+    3. A live suggestions callback (issue #137) mapping
+       ``editor-label-input.value``, ``available-labels-store.data`` (the
+       cached labels store populated by ``load_labels_data``), and
+       ``draft-labels-store.data`` to ``editor-label-suggestions.children``.
+       It only re-renders the suggestions container — never the input — so
+       typing keeps focus.
     """
     app.callback(
         Output(DRAFT_LABELS_STORE_ID, "data", allow_duplicate=True),
@@ -180,3 +293,10 @@ def register_label_callbacks(app: Dash) -> None:
             Input(AVAILABLE_LABELS_STORE_ID, "data"),
         ],
     )(_render_label_controls)
+
+    app.callback(
+        Output(EDITOR_LABEL_SUGGESTIONS_ID, "children"),
+        Input(EDITOR_LABEL_INPUT_ID, "value"),
+        Input(AVAILABLE_LABELS_STORE_ID, "data"),
+        Input(DRAFT_LABELS_STORE_ID, "data"),
+    )(_render_label_suggestions)
