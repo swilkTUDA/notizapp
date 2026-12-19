@@ -186,7 +186,7 @@ def register_editor_save_callback(app: Dash, client: NotizappClient) -> None:
         State({"type": "draft-item-text", "index": ALL}, "value"),
         State({"type": "draft-item-check", "index": ALL}, "value"),
         State("refresh-trigger", "data"),
-        State("editor-color-input", "value"),
+        State("editor-color-store", "data"),
         State("draft-labels-store", "data"),
         prevent_initial_call=True,
     )

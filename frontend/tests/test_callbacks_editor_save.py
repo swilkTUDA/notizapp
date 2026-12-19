@@ -315,7 +315,7 @@ def test_register_editor_save_callback_wires_outputs_and_guards_unclicked() -> N
     assert any("draft-item-text" in pair[0] for pair in state_pairs)
     assert any("draft-item-check" in pair[0] for pair in state_pairs)
     assert ("refresh-trigger", "data") in state_pairs
-    assert ("editor-color-input", "value") in state_pairs
+    assert ("editor-color-store", "data") in state_pairs
     assert ("draft-labels-store", "data") in state_pairs
 
     save_spec = next(
@@ -608,7 +608,7 @@ def test_register_editor_save_callback_wires_color_and_labels_states() -> None:
     assert ("refresh-trigger", "data") in output_pairs
 
     state_pairs = [(str(item.get("id")), str(item.get("property"))) for item in save_entry["state"]]
-    assert ("editor-color-input", "value") in state_pairs
+    assert ("editor-color-store", "data") in state_pairs
     assert ("draft-labels-store", "data") in state_pairs
     assert ("refresh-trigger", "data") in state_pairs
 

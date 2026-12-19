@@ -318,7 +318,7 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
         ("editor-checklist-wrapper", "style"),
         ("editor-error-alert", "is_open"),
         ("editor-error-alert", "children"),
-        ("editor-color-input", "value"),
+        ("editor-color-store", "data"),
         ("draft-labels-store", "data"),
         ("editor-label-input", "value"),
         ("editor-label-feedback", "children"),
@@ -331,7 +331,7 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
         ("draft-items-store", "data"),
         ("editor-error-alert", "is_open"),
         ("editor-error-alert", "children"),
-        ("editor-color-input", "value"),
+        ("editor-color-store", "data"),
         ("draft-labels-store", "data"),
         ("editor-label-input", "value"),
         ("editor-label-feedback", "children"),
@@ -546,7 +546,7 @@ def test_callback_outputs_registered_and_present_in_layout() -> None:
     registered = {(out.component_id, out.component_property) for out in outputs}
 
     expected_new_outputs = {
-        ("editor-color-input", "value"),
+        ("editor-color-store", "data"),
         ("draft-labels-store", "data"),
         ("editor-label-input", "value"),
         ("editor-label-feedback", "children"),

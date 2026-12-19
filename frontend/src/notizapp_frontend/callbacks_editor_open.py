@@ -266,7 +266,7 @@ def register_editor_open_callback(app: Dash) -> None:
         Output("editor-checklist-wrapper", "style"),
         Output("editor-error-alert", "is_open", allow_duplicate=True),
         Output("editor-error-alert", "children", allow_duplicate=True),
-        Output("editor-color-input", "value", allow_duplicate=True),
+        Output("editor-color-store", "data", allow_duplicate=True),
         Output("draft-labels-store", "data", allow_duplicate=True),
         Output("editor-label-input", "value", allow_duplicate=True),
         Output("editor-label-feedback", "children", allow_duplicate=True),
