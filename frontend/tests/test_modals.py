@@ -175,7 +175,7 @@ def test_build_editor_modal_color_and_label_controls() -> None:
     assert isinstance(datalist, html.Datalist)
 
     label_input = _find_by_id(modal, "editor-label-input")
-    assert isinstance(label_input, dcc.Input)
+    assert isinstance(label_input, dbc.Input)
     assert label_input.list == "editor-label-datalist"
     assert label_input.className == "form-control"
     assert label_input.maxLength == 50
@@ -214,6 +214,25 @@ def test_build_editor_modal_color_and_label_controls() -> None:
         if isinstance(comp_id := getattr(comp, "id", None), str)
     }
     assert "editor-color-input" not in modal_ids
+
+
+def test_editor_label_input_live_suggestion_props() -> None:
+    modal = build_editor_modal()
+    label_input = _find_by_id(modal, "editor-label-input")
+    assert isinstance(label_input, dbc.Input)
+    assert label_input.debounce is False
+    assert label_input.n_submit == 0
+    assert label_input.autoComplete == "off"
+
+
+def test_editor_label_suggestions_container_present() -> None:
+    modal = build_editor_modal()
+    suggestions = _find_by_id(modal, "editor-label-suggestions")
+    assert isinstance(suggestions, html.Div)
+    assert "d-flex" in suggestions.className and "flex-column" in suggestions.className
+    ids = [getattr(comp, "id", None) for comp in _iter_components(modal)]
+    assert ids.count("editor-label-suggestions") == 1
+    assert ids.index("editor-label-input") < ids.index("editor-label-suggestions")
 
 
 def test_render_color_picker_teal_selection() -> None:

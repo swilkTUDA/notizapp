@@ -158,7 +158,7 @@ def build_editor_modal() -> dbc.Modal:
                             dbc.InputGroup(
                                 className="mb-2",
                                 children=[
-                                    dcc.Input(
+                                    dbc.Input(
                                         id="editor-label-input",
                                         type="text",
                                         value="",
@@ -167,6 +167,8 @@ def build_editor_modal() -> dbc.Modal:
                                         className="form-control",
                                         maxLength=50,
                                         n_submit=0,
+                                        debounce=False,
+                                        autoComplete="off",
                                     ),
                                     dbc.Button(
                                         "Hinzufügen",
@@ -177,6 +179,10 @@ def build_editor_modal() -> dbc.Modal:
                                         n_clicks=0,
                                     ),
                                 ],
+                            ),
+                            html.Div(
+                                id="editor-label-suggestions",
+                                className="d-flex flex-column gap-1 mt-2",
                             ),
                             html.Div(
                                 id="editor-label-feedback",
