@@ -214,6 +214,56 @@ def test_load_labels_data_backend_unavailable() -> None:
     assert load_labels_data(client) == ([], [])
 
 
+def test_load_labels_data_refreshes_with_newly_created_label() -> None:
+    client = _FakeClient(labels=["Privat", "arbeit"])
+
+    labels_before, options_before = load_labels_data(client)
+
+    assert labels_before == ["arbeit", "Privat"]
+    assert options_before == [
+        {"label": "arbeit", "value": "arbeit"},
+        {"label": "Privat", "value": "Privat"},
+    ]
+    assert client.labels_calls == 1
+
+    # Simulate a note saved with new labels ("Urlaub", "Büro"): the next
+    # refresh-trigger tick must reload fresh labels without stale caching.
+    client._labels = ["Privat", "arbeit", "Urlaub", "Büro"]
+    labels_after, options_after = load_labels_data(client)
+
+    assert labels_after == ["arbeit", "Büro", "Privat", "Urlaub"]
+    assert options_after == [
+        {"label": name, "value": name} for name in ["arbeit", "Büro", "Privat", "Urlaub"]
+    ]
+    assert client.labels_calls == 2
+
+
+def test_load_labels_data_deduplicates_and_strips_blank_labels() -> None:
+    client = _FakeClient(labels=["  Privat  ", "arbeit", "Privat", "", "   ", "Büro", "ARBEIT"])
+
+    labels, options = load_labels_data(client)
+
+    assert labels == ["ARBEIT", "Büro", "Privat"]
+    assert options == [
+        {"label": "ARBEIT", "value": "ARBEIT"},
+        {"label": "Büro", "value": "Büro"},
+        {"label": "Privat", "value": "Privat"},
+    ]
+
+
+def test_load_labels_data_refresh_backend_unavailable_returns_empty() -> None:
+    client = _FakeClient(labels=["Arbeit"])
+
+    assert load_labels_data(client) == (["Arbeit"], [{"label": "Arbeit", "value": "Arbeit"}])
+
+    # After a successful load, a backend outage must degrade to empty lists.
+    client._labels_error = BackendUnavailableError("backend down")
+    labels, options = load_labels_data(client)
+
+    assert labels == []
+    assert options == []
+
+
 def test_toggle_card_item_action_success() -> None:
     client = _FakeClient()
     notes = [_checklist_note_dict()]
@@ -410,6 +460,23 @@ def test_register_list_callbacks_wires_search_label_filter_and_labels_refresh() 
     # No prevent_initial_call: the label filter and editor datalist are
     # populated on initial page load, before the first save (issue #97).
     assert not labels_refresh.get("prevent_initial_call")
+
+
+def test_register_list_callbacks_wires_refresh_trigger_to_labels_store() -> None:
+    app = Dash(__name__)
+    app.layout = build_layout()
+    client = _FakeClient(labels=["Arbeit"])
+
+    register_list_callbacks(app, client)
+
+    # Exactly one callback targets available-labels-store.data, and it must be
+    # driven by the refresh-trigger so saving a note refreshes the cached
+    # labels for live editor autocomplete (issue #139).
+    labels_entries = [
+        entry for key, entry in app.callback_map.items() if "available-labels-store.data" in key
+    ]
+    assert len(labels_entries) == 1
+    assert {"id": "refresh-trigger", "property": "data"} in labels_entries[0]["inputs"]
 
 
 def test_render_notes_grid_for_filters_empty_with_search_query() -> None:

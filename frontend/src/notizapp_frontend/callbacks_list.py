@@ -96,14 +96,28 @@ def load_labels_data(
 ) -> tuple[list[str], list[dict[str, str]]]:
     """Fetch available labels and return `(label_names, dropdown_options)`.
 
-    Labels are sorted case-insensitively. On `BackendUnavailableError` returns
-    `([], [])` so the filter dropdown and editor datalist degrade gracefully.
+    Surrounding whitespace is stripped, blank entries are ignored, and
+    duplicate label names (case-insensitive) are collapsed deterministically
+    in case-insensitive sorted order. On `BackendUnavailableError` returns
+    `([], [])` so the filter dropdown and editor autocomplete degrade
+    gracefully.
     """
     try:
         raw_labels = client.list_labels()
     except BackendUnavailableError:
         return [], []
-    labels = sorted(raw_labels, key=lambda name: (name.casefold(), name))
+    cleaned = [name.strip() for name in raw_labels]
+    ordered = sorted(
+        (name for name in cleaned if name),
+        key=lambda name: (name.casefold(), name),
+    )
+    labels: list[str] = []
+    seen: set[str] = set()
+    for name in ordered:
+        folded = name.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            labels.append(name)
     options = [{"label": name, "value": name} for name in labels]
     return labels, options
 
