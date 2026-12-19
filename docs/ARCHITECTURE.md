@@ -40,6 +40,8 @@ flowchart LR
 ## Specifications & ADRs
 
 - [Spec 001: Text Notes and Checklists](specs/001-text-notes-and-checklists.md)
+- [Spec 002: Note Usability — Visual Color Picker and Label Autocomplete](specs/002-note-usability-color-picker-and-label-autocomplete.md)
 - [ADR-0001: Relational Notes and Checklist Data Model](adr/0001-relational-notes-and-checklist-model.md)
 - [ADR-0002: Notes REST API and Validation Contract](adr/0002-notes-rest-api-and-validation-contract.md)
 - [ADR-0003: Pure-Python Dash UI and HTTP Client Boundary](adr/0003-dash-pure-python-ui-and-http-boundary.md)
+- [ADR-0004: Visual 8-Color Palette and Client-Side Label Autocomplete](adr/0004-visual-color-palette-and-label-autocomplete.md)
