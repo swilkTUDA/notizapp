@@ -335,7 +335,7 @@ def test_patch_note_without_color_preserves_color(client: TestClient) -> None:
 def test_create_note_with_invalid_color_returns_422(client: TestClient) -> None:
     response = client.post(
         "/api/v1/notes",
-        json={"note_type": "text", "title": "X", "color": "orange"},
+        json={"note_type": "text", "title": "X", "color": "invalid"},
     )
     assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
@@ -353,7 +353,7 @@ def test_patch_note_with_invalid_color_returns_422(client: TestClient) -> None:
     assert created.status_code == HTTPStatus.CREATED
     note_id = created.json()["id"]
 
-    patched = client.patch(f"/api/v1/notes/{note_id}", json={"color": "orange"})
+    patched = client.patch(f"/api/v1/notes/{note_id}", json={"color": "invalid"})
     assert patched.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
     get_response = client.get(f"/api/v1/notes/{note_id}")

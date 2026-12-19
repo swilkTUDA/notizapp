@@ -96,6 +96,38 @@ def test_note_create_default_color() -> None:
     assert checklist_note.color is NoteColor.DEFAULT
 
 
+EXPECTED_NOTE_COLORS = [
+    "default",
+    "yellow",
+    "green",
+    "blue",
+    "pink",
+    "orange",
+    "purple",
+    "teal",
+]
+
+
+def test_note_color_enum_exposes_exactly_eight_contract_keys() -> None:
+    """Issue #129: NoteColor keeps every pre-existing key and adds orange, purple, teal."""
+    assert len(NoteColor) == 8
+    assert [color.value for color in NoteColor] == EXPECTED_NOTE_COLORS
+
+    with pytest.raises(ValidationError):
+        NoteCreate.model_validate({"note_type": "text", "title": "x", "color": "invalid"})
+
+
+@pytest.mark.parametrize("color", EXPECTED_NOTE_COLORS)
+def test_note_create_and_update_preserve_all_eight_contract_colors(color: str) -> None:
+    created = NoteCreate.model_validate({"note_type": "text", "title": "x", "color": color})
+    assert created.color is NoteColor(color)
+    assert created.color.value == color
+
+    updated = NoteUpdate.model_validate({"color": color})
+    assert updated.color is NoteColor(color)
+    assert updated.color.value == color
+
+
 @pytest.mark.parametrize("color", list(NoteColor))
 def test_note_create_accepts_all_valid_colors(color: NoteColor) -> None:
     direct = NoteCreate(note_type=NoteType.TEXT, title="Hallo", color=color)
@@ -107,7 +139,7 @@ def test_note_create_accepts_all_valid_colors(color: NoteColor) -> None:
     assert coerced.color is color
 
 
-@pytest.mark.parametrize("invalid_color", ["purple", "", "YELLOW", None])
+@pytest.mark.parametrize("invalid_color", ["invalid", "", "YELLOW", None])
 def test_note_create_rejects_invalid_color(invalid_color: str | None) -> None:
     with pytest.raises(ValidationError):
         NoteCreate.model_validate({"note_type": "text", "title": "Hallo", "color": invalid_color})
@@ -162,7 +194,7 @@ def test_note_update_accepts_all_valid_colors(color: NoteColor) -> None:
     assert coerced.model_fields_set == {"color"}
 
 
-@pytest.mark.parametrize("invalid_color", ["purple", "", "YELLOW"])
+@pytest.mark.parametrize("invalid_color", ["invalid", "", "YELLOW"])
 def test_note_update_rejects_invalid_color(invalid_color: str) -> None:
     with pytest.raises(ValidationError):
         NoteUpdate.model_validate({"color": invalid_color})
@@ -262,7 +294,7 @@ def test_note_response_reads_orm_color_and_serializes(db_session: Session) -> No
     assert colored_response.model_dump(mode="json")["color"] == "pink"
 
 
-@pytest.mark.parametrize("invalid_color", ["purple", "", "YELLOW", None])
+@pytest.mark.parametrize("invalid_color", ["invalid", "", "YELLOW", None])
 def test_note_response_rejects_invalid_color(invalid_color: str | None) -> None:
     with pytest.raises(ValidationError):
         NoteResponse.model_validate(

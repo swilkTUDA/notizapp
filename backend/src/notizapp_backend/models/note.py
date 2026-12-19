@@ -41,6 +41,9 @@ class NoteColor(StrEnum):
     GREEN = "green"
     BLUE = "blue"
     PINK = "pink"
+    ORANGE = "orange"
+    PURPLE = "purple"
+    TEAL = "teal"
 
 
 class Note(Base):
@@ -50,7 +53,7 @@ class Note(Base):
     __table_args__ = (
         CheckConstraint("note_type IN ('text', 'checklist')", name="ck_notes_note_type"),
         CheckConstraint(
-            "color IN ('default', 'yellow', 'green', 'blue', 'pink')",
+            "color IN ('default', 'yellow', 'green', 'blue', 'pink', 'orange', 'purple', 'teal')",
             name="ck_notes_color",
         ),
         Index("ix_notes_updated_at", "updated_at"),
