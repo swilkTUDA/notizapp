@@ -1,4 +1,4 @@
-"""Pure draft-label and datalist helpers for the note editor (issue #77).
+"""Pure draft-label and datalist helpers for the note editor (issues #77, #130).
 
 All functions in this module are pure and strictly typed: they never mutate
 their inputs and never import from ``notizapp_backend`` (ADR-0003). Unlike
@@ -10,8 +10,13 @@ The validation limits mirror the backend service ``normalize_label_names``:
 at most :data:`MAX_LABELS_PER_NOTE` distinct labels per note, each at most
 :data:`MAX_LABEL_LENGTH` characters after trimming, deduplicated
 case-insensitively. User-facing error messages are German.
+
+The suggestion helpers (:func:`suggest_labels`, :func:`has_exact_label_match`,
+:func:`canonical_label_name`) power deterministic client-side label
+autocomplete: matching always normalizes via ``.strip().casefold()``.
 """
 
+import difflib
 from typing import Final
 
 from dash import html
@@ -24,7 +29,10 @@ __all__ = [
     "MAX_LABEL_LENGTH",
     "add_draft_label",
     "build_label_datalist_options",
+    "canonical_label_name",
+    "has_exact_label_match",
     "remove_draft_label",
+    "suggest_labels",
 ]
 
 MAX_LABELS_PER_NOTE: Final[int] = 5
@@ -86,3 +94,103 @@ def build_label_datalist_options(
     """
     attached = {label.lower() for label in current_labels}
     return [html.Option(value=name) for name in available_labels if name.lower() not in attached]
+
+
+def _normalize_label(value: str) -> str:
+    """Return the canonical comparison form: trimmed and case-folded."""
+    return value.strip().casefold()
+
+
+def has_exact_label_match(query: str, known_labels: list[str]) -> bool:
+    """Return whether ``query`` exactly matches any known label.
+
+    The comparison ignores case and surrounding whitespace via
+    ``.strip().casefold()``. An empty or whitespace-only query never matches,
+    even if ``known_labels`` contains blank entries.
+    """
+    target = _normalize_label(query)
+    if not target:
+        return False
+    return any(_normalize_label(label) == target for label in known_labels)
+
+
+def canonical_label_name(query: str, known_labels: list[str]) -> str:
+    """Return the existing label casing for ``query`` or the trimmed input.
+
+    When ``query`` matches a known label case-insensitively (see
+    :func:`has_exact_label_match`), the first such known label is returned
+    verbatim so the user's typing converges onto the existing spelling.
+    Otherwise the trimmed ``query`` is returned unchanged.
+    """
+    target = _normalize_label(query)
+    if target:
+        for label in known_labels:
+            if _normalize_label(label) == target:
+                return label
+    return query.strip()
+
+
+def suggest_labels(
+    query: str,
+    known_labels: list[str],
+    selected_labels: list[str],
+    limit: int = 6,
+) -> list[str]:
+    """Return deterministic label suggestions for the typed ``query``.
+
+    Matching normalizes every comparison via ``.strip().casefold()``:
+
+    * Already-selected labels (``selected_labels``) are excluded.
+    * An empty or whitespace-only ``query`` returns up to ``limit`` unselected
+      known labels in case-insensitive alphabetical order.
+    * Otherwise suggestions are ranked in tiers: prefix matches first, then
+      substring matches, then fuzzy matches from
+      :func:`difflib.get_close_matches` (``cutoff=0.6``, only when the
+      normalized query is at least two characters long). Within a tier the
+      order is case-insensitive alphabetical.
+    * Results are deduplicated case-insensitively (keeping the first known
+      spelling) and capped at ``limit`` entries. Original label casing is
+      preserved. Neither input list is mutated.
+    """
+    if limit <= 0:
+        return []
+
+    selected = {_normalize_label(label) for label in selected_labels}
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for label in known_labels:
+        normalized = _normalize_label(label)
+        if not normalized or normalized in seen or normalized in selected:
+            continue
+        seen.add(normalized)
+        candidates.append(label)
+
+    normalized_query = _normalize_label(query)
+    if not normalized_query:
+        return sorted(candidates, key=_normalize_label)[:limit]
+
+    alphabetical = sorted(candidates, key=_normalize_label)
+    prefix_matches: list[str] = []
+    substring_matches: list[str] = []
+    for label in alphabetical:
+        normalized_label = _normalize_label(label)
+        if normalized_label.startswith(normalized_query):
+            prefix_matches.append(label)
+        elif normalized_query in normalized_label:
+            substring_matches.append(label)
+    ranked = [*prefix_matches, *substring_matches]
+
+    if len(normalized_query) >= 2:
+        normalized_by_label = {_normalize_label(label): label for label in alphabetical}
+        already_ranked = {_normalize_label(label) for label in ranked}
+        fuzzy_matches = difflib.get_close_matches(
+            normalized_query,
+            list(normalized_by_label),
+            n=len(normalized_by_label),
+            cutoff=0.6,
+        )
+        ranked.extend(
+            normalized_by_label[match] for match in fuzzy_matches if match not in already_ranked
+        )
+
+    return ranked[:limit]
