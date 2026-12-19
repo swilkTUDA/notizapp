@@ -2,7 +2,7 @@
 
 - **Epic**: `#1` (`[Epic]: Text notes and checklists`)
 - **Status**: Proposed
-- **Out of scope**: Colours, pinning, labels, search, archive, trash, reminders, sharing, user accounts/login, deployment.
+- **Out of scope**: Pinning, labels, search, archive, trash, reminders, sharing, user accounts/login, deployment.
 
 ## 1. Data Model
 
@@ -13,6 +13,7 @@
 | `note_type` | `VARCHAR(20)` / `String(20)` | `NOT NULL`, `CHECK (note_type IN ('text', 'checklist'))` |
 | `title` | `VARCHAR(200)` / `String(200)` | `NOT NULL`, default `''` |
 | `body` | `TEXT` / `Text` | `NULL` (used only when `note_type = 'text'`) |
+| `color` | `VARCHAR(20)` / `String(20)` | `NOT NULL`, default `'default'`, `CHECK (color IN ('default', 'yellow', 'green', 'blue', 'pink', 'orange', 'purple', 'teal'))` |
 | `created_at` | `TIMESTAMPTZ` / `DateTime(timezone=True)` | `NOT NULL`, UTC |
 | `updated_at` | `TIMESTAMPTZ` / `DateTime(timezone=True)` | `NOT NULL`, UTC |
 
@@ -51,7 +52,8 @@ All timestamps are serialized as ISO-8601 UTC strings.
     }
   ],
   "created_at": "2026-12-14T22:00:00Z",
-  "updated_at": "2026-12-14T22:05:00Z"
+  "updated_at": "2026-12-14T22:05:00Z",
+  "color": "default"
 }
 ```
 
@@ -67,6 +69,7 @@ All timestamps are serialized as ISO-8601 UTC strings.
      - `title`: `str` (optional, default `""`, trimmed, max 200 chars)
      - `body`: `str | None` (text notes only)
      - `items`: `list[{text: str, is_checked: bool = False}]` (checklists only; assigned `position = 0..n-1`)
+     - `color`: one of `"default"`, `"yellow"`, `"green"`, `"blue"`, `"pink"`, `"orange"`, `"purple"`, `"teal"` (optional, default `"default"`; unknown keys → `422`)
 
 3. **`GET /api/v1/notes/{note_id}`** → `200 OK` | `404 Not Found`
    - Returns single `NoteRead`.
@@ -76,6 +79,7 @@ All timestamps are serialized as ISO-8601 UTC strings.
      - `title`: `str | None`
      - `body`: `str | None` (valid for text notes only)
      - `items`: `list[{id?: UUID, text: str, is_checked: bool = False}] | None` (valid for checklists only)
+     - `color`: one of the eight `NoteColor` keys (`"default"`, `"yellow"`, `"green"`, `"blue"`, `"pink"`, `"orange"`, `"purple"`, `"teal"`); unknown keys → `422`
    - When `items` is provided, it replaces the checklist's ordered item set: existing items matching `id` (belonging to this note) are updated in place, items without `id` are inserted, omitted existing items are deleted, and `position` is reassigned `0..n-1`. An `id` not belonging to `note_id` returns `422`.
    - Refreshes `note.updated_at` to current UTC time.
 
@@ -88,6 +92,7 @@ All timestamps are serialized as ISO-8601 UTC strings.
 
 ### Validation Rules
 - `note_type` is immutable after creation.
+- **Note color invariant**: `color` must be one of the eight `NoteColor` keys (`default`, `yellow`, `green`, `blue`, `pink`, `orange`, `purple`, `teal`); `POST` and `PATCH /api/v1/notes` reject unknown color keys with `422`.
 - **Non-empty note invariant** (enforced on both create and merged update):
   - Text note is rejected (`422`) if `title.strip() == ""` and `(body or "").strip() == ""`.
   - Checklist is rejected (`422`) if `title.strip() == ""` and `len(items) == 0`.
