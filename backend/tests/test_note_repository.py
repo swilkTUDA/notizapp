@@ -318,7 +318,16 @@ def test_negative_position_raises_integrity_error(db_session: Session) -> None:
 
 
 def test_note_color_enum_values() -> None:
-    assert [color.value for color in NoteColor] == ["default", "yellow", "green", "blue", "pink"]
+    assert [color.value for color in NoteColor] == [
+        "default",
+        "yellow",
+        "green",
+        "blue",
+        "pink",
+        "orange",
+        "purple",
+        "teal",
+    ]
     assert NoteColor.DEFAULT == "default"
     assert NoteColor.YELLOW == "yellow"
     assert NoteColor.GREEN == "green"
@@ -348,7 +357,7 @@ def test_note_color_defaults_to_default_and_persists_valid_colors(db_session: Se
 
 
 def test_note_color_rejects_invalid_value(db_session: Session) -> None:
-    db_session.add(Note(note_type=NoteType.TEXT, title="Invalid", color="purple"))
+    db_session.add(Note(note_type=NoteType.TEXT, title="Invalid", color="invalid"))
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
