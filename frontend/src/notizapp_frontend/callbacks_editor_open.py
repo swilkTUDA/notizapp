@@ -5,11 +5,12 @@ Pure Python per ADR-0003: no JavaScript, no imports from ``notizapp_backend``.
 
 from typing import Any
 
-from dash import ALL, Dash, Input, Output, State, ctx
+from dash import ALL, Dash, Input, Output, State, ctx, html
 from dash.exceptions import PreventUpdate
 
-from notizapp_frontend.colors import DEFAULT_NOTE_COLOR
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_options
 from notizapp_frontend.draft_helpers import add_draft_item
+from notizapp_frontend.modals import render_color_picker
 
 VISIBLE_STYLE: dict[str, str] = {"display": "block"}
 HIDDEN_STYLE: dict[str, str] = {"display": "none"}
@@ -45,7 +46,6 @@ type EditorOpenCallbackOutput = tuple[
     dict[str, str],
     dict[str, str],
     bool,
-    str,
     str,
     list[str],
     str,
@@ -108,6 +108,56 @@ def _has_positive_click(triggered: list[dict[str, Any]], triggered_id: Any) -> b
         and not isinstance(triggered_value, bool)
         and triggered_value > 0
     )
+
+
+def _valid_color_keys() -> set[str]:
+    """Return the set of palette color keys from :func:`color_options`."""
+    return {str(option["value"]) for option in color_options()}
+
+
+def _normalize_color(color: Any) -> str:
+    """Return ``color`` when it is a valid palette key, else ``DEFAULT_NOTE_COLOR``."""
+    if isinstance(color, str) and color in _valid_color_keys():
+        return color
+    return DEFAULT_NOTE_COLOR
+
+
+def resolve_editor_color(
+    triggered_id: Any,
+    swatch_clicks: list[int | None],
+    editor_state: dict[str, Any] | None,
+    notes_data: list[dict[str, Any]] | None,
+    current_color: str | None,
+) -> str:
+    """Resolve the selected editor color from a swatch click or modal open (pure).
+
+    Swatch triggers return the clicked palette key when the trigger carries a
+    positive click count; unknown keys or zero/``None`` click counts fall back
+    to the normalized ``current_color``. An ``editor-modal-store`` trigger
+    resolves the persisted color of the edited note, or ``DEFAULT_NOTE_COLOR``
+    for new notes, cancelled modals, and missing notes.
+    """
+    if isinstance(triggered_id, dict) and triggered_id.get("type") == "editor-color-swatch":
+        has_click = any(
+            isinstance(click, int) and not isinstance(click, bool) and click > 0
+            for click in (swatch_clicks or [])
+        )
+        if not has_click:
+            return _normalize_color(current_color)
+        clicked = triggered_id.get("color")
+        if isinstance(clicked, str) and clicked in _valid_color_keys():
+            return clicked
+        return _normalize_color(current_color)
+
+    if triggered_id == "editor-modal-store":
+        state = editor_state or {}
+        if state.get("open") and state.get("mode") == "edit":
+            note = _find_note_by_id(notes_data or [], state.get("note_id"))
+            if note is not None:
+                return _normalize_color(note.get("color"))
+        return DEFAULT_NOTE_COLOR
+
+    return _normalize_color(current_color)
 
 
 def build_editor_open_state(
@@ -266,7 +316,6 @@ def register_editor_open_callback(app: Dash) -> None:
         Output("editor-checklist-wrapper", "style"),
         Output("editor-error-alert", "is_open", allow_duplicate=True),
         Output("editor-error-alert", "children", allow_duplicate=True),
-        Output("editor-color-store", "data", allow_duplicate=True),
         Output("draft-labels-store", "data", allow_duplicate=True),
         Output("editor-label-input", "value", allow_duplicate=True),
         Output("editor-label-feedback", "children", allow_duplicate=True),
@@ -293,7 +342,7 @@ def register_editor_open_callback(app: Dash) -> None:
         note: dict[str, Any] | None = None
         if isinstance(triggered_id, dict) and triggered_id.get("type") == "edit-note-btn":
             note = _find_note_by_id(notes_list, triggered_id.get("note_id"))
-        color, draft_labels, label_input, label_feedback = build_editor_meta_state(note)
+        _note_color, draft_labels, label_input, label_feedback = build_editor_meta_state(note)
 
         (
             is_open,
@@ -318,8 +367,34 @@ def register_editor_open_callback(app: Dash) -> None:
             checklist_style,
             error_open,
             error_message,
-            color,
             draft_labels,
             label_input,
             label_feedback,
         )
+
+    @app.callback(
+        Output("editor-color-store", "data"),
+        Output("editor-color-picker", "children"),
+        Input("editor-modal-store", "data"),
+        Input({"type": "editor-color-swatch", "color": ALL}, "n_clicks"),
+        State("notes-store", "data"),
+        State("editor-color-store", "data"),
+        prevent_initial_call=True,
+    )
+    def sync_editor_color(
+        editor_state: dict[str, Any] | None,
+        swatch_clicks: list[int | None],
+        notes_data: list[dict[str, Any]] | None,
+        current_color: str | None,
+    ) -> tuple[str, html.Div]:
+        triggered_id = ctx.triggered_id
+        if (
+            isinstance(triggered_id, dict)
+            and triggered_id.get("type") == "editor-color-swatch"
+            and not _has_positive_click(ctx.triggered, triggered_id)
+        ):
+            raise PreventUpdate
+        color = resolve_editor_color(
+            triggered_id, swatch_clicks, editor_state, notes_data, current_color
+        )
+        return color, render_color_picker(color)

@@ -16,8 +16,9 @@ from notizapp_frontend.callbacks_editor_open import (
     build_editor_meta_state,
     build_editor_open_state,
     register_editor_open_callback,
+    resolve_editor_color,
 )
-from notizapp_frontend.colors import DEFAULT_NOTE_COLOR
+from notizapp_frontend.colors import DEFAULT_NOTE_COLOR, color_options
 from notizapp_frontend.draft_helpers import add_draft_item
 from notizapp_frontend.layout import build_layout
 
@@ -288,7 +289,8 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
     app.layout = build_layout()
     register_editor_open_callback(app)
 
-    # A second callback sharing editor-modal.is_open must not collide.
+    # register_editor_open_callback registers two callbacks (open + color sync);
+    # a second callback sharing editor-modal.is_open must not collide.
     @app.callback(
         Output("editor-modal", "is_open", allow_duplicate=True),
         Input("dummy-close-btn", "n_clicks"),
@@ -297,7 +299,7 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
     def _dummy_close(_clicks: int | None) -> bool:
         return False
 
-    assert len(app.callback_map) == 2
+    assert len(app.callback_map) == 3
 
     entry = next(
         item
@@ -306,7 +308,7 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
     )
 
     outputs = entry["output"] if isinstance(entry["output"], list) else [entry["output"]]
-    assert len(outputs) == 14
+    assert len(outputs) == 13
     assert [(out.component_id, out.component_property) for out in outputs] == [
         ("editor-modal", "is_open"),
         ("editor-modal-title", "children"),
@@ -318,7 +320,6 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
         ("editor-checklist-wrapper", "style"),
         ("editor-error-alert", "is_open"),
         ("editor-error-alert", "children"),
-        ("editor-color-store", "data"),
         ("draft-labels-store", "data"),
         ("editor-label-input", "value"),
         ("editor-label-feedback", "children"),
@@ -331,7 +332,6 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
         ("draft-items-store", "data"),
         ("editor-error-alert", "is_open"),
         ("editor-error-alert", "children"),
-        ("editor-color-store", "data"),
         ("draft-labels-store", "data"),
         ("editor-label-input", "value"),
         ("editor-label-feedback", "children"),
@@ -404,17 +404,14 @@ def test_register_editor_open_callback_wires_dash_app_and_guards_zero_clicks(
         "ctx",
         _ctx([{"prop_id": "new-text-note-btn.n_clicks", "value": 1}], "new-text-note-btn"),
     )
-    assert handler(1, None, [], None, None) == (*NEW_TEXT_STATE, "default", [], "", "")
+    assert handler(1, None, [], None, None) == (*NEW_TEXT_STATE, [], "", "")
 
     monkeypatch.setattr(
         callbacks_editor_open,
         "ctx",
         _ctx([{"prop_id": "editor-cancel-btn.n_clicks", "value": 2}], "editor-cancel-btn"),
     )
-    assert handler(None, None, [], 2, NOTES) == (*CANCELLED_STATE, "default", [], "", "")
-
-
-META_DEFAULTS: tuple[Any, ...] = ("default", [], "", "")
+    assert handler(None, None, [], 2, NOTES) == (*CANCELLED_STATE, [], "", "")
 
 
 def _register_handler(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -474,14 +471,14 @@ def test_callback_open_create_mode_initializes_meta_defaults(
         "ctx",
         _ctx([{"prop_id": "new-text-note-btn.n_clicks", "value": 1}], "new-text-note-btn"),
     )
-    assert handler(1, None, [], None, None) == (*NEW_TEXT_STATE, *META_DEFAULTS)
+    assert handler(1, None, [], None, None) == (*NEW_TEXT_STATE, [], "", "")
 
     monkeypatch.setattr(
         callbacks_editor_open,
         "ctx",
         _ctx([{"prop_id": "new-checklist-btn.n_clicks", "value": 1}], "new-checklist-btn"),
     )
-    assert handler(None, 1, [], None, None) == (*NEW_CHECKLIST_STATE, *META_DEFAULTS)
+    assert handler(None, 1, [], None, None) == (*NEW_CHECKLIST_STATE, [], "", "")
 
 
 def test_callback_open_edit_mode_populates_color_and_labels(
@@ -510,9 +507,9 @@ def test_callback_open_edit_mode_populates_color_and_labels(
     result = handler(None, None, [1], None, notes)
 
     open_state = build_editor_open_state({"type": "edit-note-btn", "note_id": 1}, notes)
-    assert result == (*open_state, "blue", ["Arbeit"], "", "")
+    assert result == (*open_state, ["Arbeit"], "", "")
     # The draft labels payload is a fresh list, not aliased to the note.
-    result_labels = result[11]
+    result_labels = result[10]
     result_labels.append("Zusatz")
     assert notes[0]["labels"] == ["Arbeit"]
 
@@ -528,7 +525,7 @@ def test_callback_cancel_resets_color_and_draft_labels(
         _ctx([{"prop_id": "editor-cancel-btn.n_clicks", "value": 1}], "editor-cancel-btn"),
     )
 
-    assert handler(None, None, [], 1, NOTES) == (*CANCELLED_STATE, *META_DEFAULTS)
+    assert handler(None, None, [], 1, NOTES) == (*CANCELLED_STATE, [], "", "")
 
 
 def test_callback_outputs_registered_and_present_in_layout() -> None:
@@ -546,7 +543,6 @@ def test_callback_outputs_registered_and_present_in_layout() -> None:
     registered = {(out.component_id, out.component_property) for out in outputs}
 
     expected_new_outputs = {
-        ("editor-color-store", "data"),
         ("draft-labels-store", "data"),
         ("editor-label-input", "value"),
         ("editor-label-feedback", "children"),
@@ -560,3 +556,193 @@ def test_callback_outputs_registered_and_present_in_layout() -> None:
             layout_ids.add(comp_id)
     for component_id, _property in expected_new_outputs:
         assert component_id in layout_ids
+
+
+# ---------------------------------------------------------------------------
+# Issue #134: swatch click selection and modal-open color sync
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_editor_color_swatch_click_selects_purple() -> None:
+    color = resolve_editor_color(
+        {"type": "editor-color-swatch", "color": "purple"},
+        [0, 0, 0, 0, 0, 0, 1, 0],
+        None,
+        NOTES,
+        "default",
+    )
+
+    assert color == "purple"
+
+
+def test_resolve_editor_color_all_eight_swatches() -> None:
+    for option in color_options():
+        key = option["value"]
+        assert (
+            resolve_editor_color(
+                {"type": "editor-color-swatch", "color": key},
+                [1],
+                None,
+                NOTES,
+                "default",
+            )
+            == key
+        )
+
+
+def test_resolve_editor_color_zero_click_keeps_current() -> None:
+    triggered = {"type": "editor-color-swatch", "color": "purple"}
+
+    # Picker re-mount renders all swatches with zero/None clicks: keep current.
+    assert resolve_editor_color(triggered, [0, None, 0], None, NOTES, "teal") == "teal"
+    assert resolve_editor_color(triggered, [0, None, 0], None, NOTES, None) == DEFAULT_NOTE_COLOR
+
+
+def test_resolve_editor_color_unknown_swatch_key_falls_back() -> None:
+    triggered = {"type": "editor-color-swatch", "color": "magenta"}
+
+    assert resolve_editor_color(triggered, [1], None, NOTES, "green") == "green"
+    assert resolve_editor_color(triggered, [1], None, NOTES, "bogus") == DEFAULT_NOTE_COLOR
+
+
+def test_resolve_editor_color_new_note_resets_default() -> None:
+    create_state = {"open": True, "mode": "create", "note_type": "text", "note_id": None}
+    cancelled_state = {"open": False, "mode": "create", "note_type": "text", "note_id": None}
+
+    assert resolve_editor_color("editor-modal-store", [0], create_state, NOTES, "pink") == (
+        "default"
+    )
+    assert resolve_editor_color("editor-modal-store", [0], cancelled_state, NOTES, "pink") == (
+        DEFAULT_NOTE_COLOR
+    )
+
+
+def test_resolve_editor_color_edit_note_syncs_teal() -> None:
+    notes: list[dict[str, Any]] = [{**TEXT_NOTE, "color": "teal"}]
+    edit_state = {"open": True, "mode": "edit", "note_type": "text", "note_id": 1}
+
+    assert resolve_editor_color("editor-modal-store", [0], edit_state, notes, "default") == "teal"
+    # String note_id from the modal store still matches the int note id.
+    string_state = {**edit_state, "note_id": "1"}
+    assert resolve_editor_color("editor-modal-store", [0], string_state, notes, "default") == "teal"
+
+
+def test_resolve_editor_color_edit_missing_note_or_invalid_color() -> None:
+    edit_state = {"open": True, "mode": "edit", "note_type": "text", "note_id": 999}
+    assert (
+        resolve_editor_color("editor-modal-store", [0], edit_state, NOTES, "teal")
+        == DEFAULT_NOTE_COLOR
+    )
+
+    found_state = {"open": True, "mode": "edit", "note_type": "text", "note_id": 1}
+    magenta_notes: list[dict[str, Any]] = [{**TEXT_NOTE, "color": "magenta"}]
+    assert (
+        resolve_editor_color("editor-modal-store", [0], found_state, magenta_notes, "teal")
+        == DEFAULT_NOTE_COLOR
+    )
+
+    missing_color_notes: list[dict[str, Any]] = [dict(TEXT_NOTE)]
+    assert (
+        resolve_editor_color("editor-modal-store", [0], found_state, missing_color_notes, "teal")
+        == DEFAULT_NOTE_COLOR
+    )
+
+
+def _register_sync_handler() -> Any:
+    """Register the editor-open callbacks and return the color sync handler."""
+    app = Dash(__name__)
+    register_editor_open_callback(app)
+    key = next(
+        name
+        for name in app.callback_map
+        if "editor-color-store.data" in name and "editor-color-picker.children" in name
+    )
+    registered = app.callback_map[key]["callback"]
+    return getattr(registered, "__wrapped__", registered)
+
+
+def test_color_store_has_single_owner() -> None:
+    app = Dash(__name__)
+    register_editor_open_callback(app)
+
+    keys = list(app.callback_map)
+    matching = [key for key in keys if "editor-color-store.data" in key]
+
+    assert len(matching) == 1
+    assert not any("editor-color-store.data@" in key for key in keys)
+    assert "editor-color-picker.children" in matching[0]
+
+
+def test_sync_editor_color_callback_swatch_click(monkeypatch: pytest.MonkeyPatch) -> None:
+    handler = _register_sync_handler()
+
+    monkeypatch.setattr(
+        callbacks_editor_open,
+        "ctx",
+        _ctx(
+            [{"prop_id": '{"color":"purple","type":"editor-color-swatch"}.n_clicks', "value": 1}],
+            {"type": "editor-color-swatch", "color": "purple"},
+        ),
+    )
+    color, picker = handler(None, [1], NOTES, "default")
+
+    assert color == "purple"
+    rendering = str(picker.to_plotly_json())
+    assert "✓" in rendering
+    # The active swatch carries the ✓ glyph and aria-pressed=true.
+    active = next(
+        comp
+        for comp in _iter_components(picker)
+        if getattr(comp, "id", None) == {"type": "editor-color-swatch", "color": "purple"}
+    )
+    assert active.children == "✓"
+
+
+def test_sync_editor_color_callback_zero_click_prevents_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handler = _register_sync_handler()
+    swatch_id = {"type": "editor-color-swatch", "color": "teal"}
+
+    monkeypatch.setattr(
+        callbacks_editor_open,
+        "ctx",
+        _ctx(
+            [{"prop_id": '{"color":"teal","type":"editor-color-swatch"}.n_clicks', "value": 0}],
+            swatch_id,
+        ),
+    )
+    with pytest.raises(PreventUpdate):
+        handler(None, [0, None, 0], NOTES, "teal")
+
+    monkeypatch.setattr(
+        callbacks_editor_open,
+        "ctx",
+        _ctx(
+            [{"prop_id": '{"color":"teal","type":"editor-color-swatch"}.n_clicks', "value": None}],
+            swatch_id,
+        ),
+    )
+    with pytest.raises(PreventUpdate):
+        handler(None, [None], NOTES, "teal")
+
+
+def test_sync_editor_color_callback_modal_open_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    handler = _register_sync_handler()
+    notes: list[dict[str, Any]] = [{**TEXT_NOTE, "color": "teal"}]
+    editor_state = {"open": True, "mode": "edit", "note_type": "text", "note_id": 1}
+
+    monkeypatch.setattr(
+        callbacks_editor_open,
+        "ctx",
+        _ctx([{"prop_id": "editor-modal-store.data", "value": None}], "editor-modal-store"),
+    )
+    color, picker = handler(editor_state, [0] * 8, notes, "default")
+
+    assert color == "teal"
+    active = next(
+        comp
+        for comp in _iter_components(picker)
+        if getattr(comp, "id", None) == {"type": "editor-color-swatch", "color": "teal"}
+    )
+    assert active.children == "✓"
