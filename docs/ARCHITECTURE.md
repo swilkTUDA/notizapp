@@ -27,6 +27,7 @@ flowchart LR
 ## Database & Testing Strategy
 
 - **Production / local DB**: PostgreSQL 16 managed via Alembic migrations in `database/migrations/versions/`. Every migration must support both `upgrade` and `downgrade`.
+- **Migration history**: `0001_create_notes` (notes, checklist_items) → `0002_add_note_color_and_labels` (`notes.color` with 5-color `ck_notes_color`, labels, note_labels) → `0003_expand_note_colors` (widens `ck_notes_color` to all 8 `NoteColor` keys: default, yellow, green, blue, pink, orange, purple, teal). CHECK-constraint changes use `op.batch_alter_table('notes')` for SQLite/PostgreSQL parity; the `0003` downgrade remaps `orange`/`purple`/`teal` rows to `'default'` before restoring the 5-color constraint.
 - **Test DB**: Backend tests run without Docker or PostgreSQL via in-memory SQLite (`StaticPool`) fixtures in `backend/tests/conftest.py`.
 - **Dialect portability**: ORM models and migrations use SQLAlchemy portable types (`Uuid`, `String` + `CHECK` constraints instead of PostgreSQL `ENUM`, timezone-aware UTC timestamps) and pair database-level `ON DELETE CASCADE` with ORM-level `cascade="all, delete-orphan"`.
 - **Frontend tests**: Run with `pytest` using `httpx.MockTransport` or fake `NotizappClient` implementations — no live backend or browser required.
