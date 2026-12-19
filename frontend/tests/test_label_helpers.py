@@ -184,6 +184,22 @@ def test_suggest_labels_ranks_prefix_before_substring_before_fuzzy() -> None:
         "Freiarbeit",
     ]
 
+    # All three tiers combined in one call: prefix before substring before
+    # fuzzy, so reversing any tier order would fail this assertion.
+    assert suggest_labels(
+        "arbeit",
+        ["Arbeiten", "Freiarbeit", "Arbait", "Urlaub"],
+        [],
+    ) == ["Arbeiten", "Freiarbeit", "Arbait"]
+
+
+def test_suggest_labels_without_candidates_returns_empty_list() -> None:
+    # Regression: difflib.get_close_matches raises ValueError when n == 0,
+    # which used to crash whenever the fuzzy tier ran without any candidate.
+    assert suggest_labels("Arbeit", [], []) == []
+    assert suggest_labels("arbeit", ["", "   "], []) == []
+    assert suggest_labels("Privat", ["Arbeit"], ["Arbeit"]) == []
+
 
 def test_suggest_labels_fuzzy_typo_match_below_prefix_and_substring() -> None:
     known = ["Arbeit", "Urlaub", "Privat"]

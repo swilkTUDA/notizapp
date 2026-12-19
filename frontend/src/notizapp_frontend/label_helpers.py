@@ -146,8 +146,10 @@ def suggest_labels(
     * Otherwise suggestions are ranked in tiers: prefix matches first, then
       substring matches, then fuzzy matches from
       :func:`difflib.get_close_matches` (``cutoff=0.6``, only when the
-      normalized query is at least two characters long). Within a tier the
-      order is case-insensitive alphabetical.
+      normalized query is at least two characters long). The prefix and
+      substring tiers are ordered case-insensitively alphabetically, while
+      the fuzzy tier preserves the similarity-descending order of
+      :func:`difflib.get_close_matches`.
     * Results are deduplicated case-insensitively (keeping the first known
       spelling) and capped at ``limit`` entries. Original label casing is
       preserved. Neither input list is mutated.
@@ -165,6 +167,9 @@ def suggest_labels(
         seen.add(normalized)
         candidates.append(label)
 
+    if not candidates:
+        return []
+
     normalized_query = _normalize_label(query)
     if not normalized_query:
         return sorted(candidates, key=_normalize_label)[:limit]
@@ -180,17 +185,18 @@ def suggest_labels(
             substring_matches.append(label)
     ranked = [*prefix_matches, *substring_matches]
 
-    if len(normalized_query) >= 2:
-        normalized_by_label = {_normalize_label(label): label for label in alphabetical}
-        already_ranked = {_normalize_label(label) for label in ranked}
+    normalized_by_label = {_normalize_label(label): label for label in alphabetical}
+    already_ranked = {_normalize_label(label) for label in ranked}
+    remaining = [key for key in normalized_by_label if key not in already_ranked]
+    if len(normalized_query) >= 2 and remaining:
+        # ``difflib.get_close_matches`` requires ``n > 0``, so the fuzzy tier
+        # only runs while unranked candidates remain.
         fuzzy_matches = difflib.get_close_matches(
             normalized_query,
-            list(normalized_by_label),
-            n=len(normalized_by_label),
+            remaining,
+            n=len(remaining),
             cutoff=0.6,
         )
-        ranked.extend(
-            normalized_by_label[match] for match in fuzzy_matches if match not in already_ranked
-        )
+        ranked.extend(normalized_by_label[match] for match in fuzzy_matches)
 
     return ranked[:limit]
