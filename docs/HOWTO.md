@@ -15,6 +15,7 @@ This guide describes prerequisites, quickstart and configuration for notizapp.
 
    ```bash
    export NOTIZAPP_DATABASE_URL=postgresql+psycopg://notizapp:<password>@127.0.0.1:5432/notizapp
+   export DATABASE_URL="$NOTIZAPP_DATABASE_URL"
    export NOTIZAPP_BACKEND_URL=http://127.0.0.1:8001
    ```
 
@@ -35,7 +36,7 @@ flowchart LR
 
 ## Configuration
 
-Environment variables with prefix `NOTIZAPP_` (loaded via `pydantic-settings`).
+App settings use the `NOTIZAPP_` prefix (backend via `pydantic-settings`); `make migrate` reads `DATABASE_URL`.
 
 | Variable | Used by | Default | Meaning |
 | :--- | :--- | :--- | :--- |
