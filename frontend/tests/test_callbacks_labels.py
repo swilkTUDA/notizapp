@@ -1,4 +1,4 @@
-"""Tests for the draft label and datalist Dash callbacks (issue #84)."""
+"""Tests for the draft label, datalist, and live suggestion Dash callbacks (issues #84, #137)."""
 
 import json
 from types import SimpleNamespace
@@ -12,9 +12,11 @@ from plotly.utils import PlotlyJSONEncoder
 from notizapp_frontend import callbacks_labels
 from notizapp_frontend.callbacks_labels import (
     _handle_label_mutation,
+    _render_label_suggestions,
     mutate_draft_labels,
     register_label_callbacks,
     render_label_controls,
+    render_label_suggestions,
 )
 from notizapp_frontend.label_helpers import (
     LABEL_NAME_EMPTY_ERROR,
@@ -30,6 +32,44 @@ def _ctx(triggered: Any, triggered_id: Any) -> SimpleNamespace:
 def _serialize(components: Any) -> str:
     """Serialize Dash components recursively (components lack value equality)."""
     return json.dumps(components, cls=PlotlyJSONEncoder, sort_keys=True)
+
+
+def _collect_props(components: Any) -> list[dict[str, Any]]:
+    """Recursively collect the serialized ``props`` dicts of every component."""
+    tree = json.loads(_serialize(components))
+    collected: list[dict[str, Any]] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if "type" in node and "props" in node:
+                collected.append(node["props"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(tree)
+    return collected
+
+
+def _find_button_props(
+    props_list: list[dict[str, Any]],
+    component_id: dict[str, str],
+) -> dict[str, Any] | None:
+    """Return the props of the first button whose ``id`` equals ``component_id``."""
+    for props in props_list:
+        if props.get("id") == component_id:
+            return props
+    return None
+
+
+def _has_create_button(props_list: list[dict[str, Any]]) -> bool:
+    """Return whether any button renders the German 'Neu erstellen: …' text."""
+    return any(
+        isinstance(props.get("children"), str) and props["children"].startswith("Neu erstellen:")
+        for props in props_list
+    )
 
 
 def test_mutate_draft_labels_add_valid_clears_input_and_feedback() -> None:
@@ -134,11 +174,17 @@ def test_render_label_controls_handles_none_and_empty_stores() -> None:
     assert render_label_controls([], []) == ([], [])
 
 
-def test_register_label_callbacks_wires_two_callbacks() -> None:
+def _outputs_of(entry: dict[str, Any]) -> list[Any]:
+    """Return the callback entry outputs as a list (single outputs are bare)."""
+    output = entry["output"]
+    return output if isinstance(output, list) else [output]
+
+
+def test_register_label_callbacks_wires_three_callbacks_including_suggestions() -> None:
     app = Dash(__name__)
     register_label_callbacks(app)
 
-    assert len(app.callback_map) == 2
+    assert len(app.callback_map) == 3
 
     mutation_entry = next(
         item
@@ -169,13 +215,17 @@ def test_register_label_callbacks_wires_two_callbacks() -> None:
     )
     assert mutation_spec["prevent_initial_call"] is True
 
+    # Disambiguated by output: the suggestions callback also reads
+    # draft-labels-store.data as an Input (issue #137).
     render_entry = next(
         item
         for item in app.callback_map.values()
-        if any(inp["id"] == "draft-labels-store" for inp in item["inputs"])
+        if any(
+            out.component_id == "editor-labels-container" and out.component_property == "children"
+            for out in _outputs_of(item)
+        )
     )
-    render_outputs = render_entry["output"]
-    assert isinstance(render_outputs, list)
+    render_outputs = _outputs_of(render_entry)
     assert {(out.component_id, out.component_property) for out in render_outputs} == {
         ("editor-labels-container", "children"),
         ("editor-label-datalist", "children"),
@@ -184,6 +234,116 @@ def test_register_label_callbacks_wires_two_callbacks() -> None:
         ("draft-labels-store", "data"),
         ("available-labels-store", "data"),
     ]
+
+    suggestions_entry = next(
+        item
+        for item in app.callback_map.values()
+        if any(
+            out.component_id == "editor-label-suggestions" and out.component_property == "children"
+            for out in _outputs_of(item)
+        )
+    )
+    assert {
+        (out.component_id, out.component_property) for out in _outputs_of(suggestions_entry)
+    } == {("editor-label-suggestions", "children")}
+    assert {(str(inp["id"]), inp["property"]) for inp in suggestions_entry["inputs"]} == {
+        ("editor-label-input", "value"),
+        ("available-labels-store", "data"),
+        ("draft-labels-store", "data"),
+    }
+
+
+def test_render_label_suggestions_handler_delegates_to_pure_helper() -> None:
+    query: str | None = "proj"
+    known: list[str] | None = ["Projekt-2025", "Privat"]
+    selected: list[str] | None = []
+
+    assert _serialize(_render_label_suggestions(query, known, selected)) == _serialize(
+        render_label_suggestions(query, known, selected)
+    )
+
+
+def test_render_label_suggestions_dual_action_and_create_for_novel_query() -> None:
+    props = _collect_props(render_label_suggestions("proj", ["Projekt-2025", "Privat"], []))
+
+    add_btn = _find_button_props(props, {"type": "label-suggestion-add", "label": "Projekt-2025"})
+    assert add_btn is not None
+    assert add_btn["children"] == "Projekt-2025"
+    assert add_btn["type"] == "button"
+    assert add_btn["n_clicks"] == 0
+
+    prefill_btn = _find_button_props(
+        props, {"type": "label-suggestion-prefill", "label": "Projekt-2025"}
+    )
+    assert prefill_btn is not None
+    assert prefill_btn["title"] == "Als Vorlage übernehmen"
+    aria_label = prefill_btn.get("aria-label")
+    assert isinstance(aria_label, str) and aria_label
+    assert "Projekt-2025" in aria_label
+    assert "Vorlage" in aria_label
+
+    create_btn = _find_button_props(props, {"type": "label-suggestion-add", "label": "proj"})
+    assert create_btn is not None
+    assert create_btn["children"] == "Neu erstellen: „proj“"
+
+    # The non-matching label "Privat" is not suggested.
+    assert _find_button_props(props, {"type": "label-suggestion-add", "label": "Privat"}) is None
+
+
+def test_render_label_suggestions_omits_create_on_case_insensitive_exact_match() -> None:
+    props = _collect_props(render_label_suggestions("projekt-2025", ["Projekt-2025"], []))
+
+    # The known label still renders as a dual-action suggestion row.
+    assert (
+        _find_button_props(props, {"type": "label-suggestion-add", "label": "Projekt-2025"})
+        is not None
+    )
+    assert (
+        _find_button_props(props, {"type": "label-suggestion-prefill", "label": "Projekt-2025"})
+        is not None
+    )
+    # The case-insensitive exact match suppresses the create-new button.
+    assert not _has_create_button(props)
+
+
+def test_render_label_suggestions_excludes_selected_labels() -> None:
+    # A selected label with an exact match yields no rows at all.
+    assert render_label_suggestions("projekt-2025", ["Projekt-2025"], ["Projekt-2025"]) == []
+
+    props = _collect_props(
+        render_label_suggestions("proj", ["Projekt-2025", "Projekt-2026"], ["Projekt-2025"])
+    )
+    # The selected label is excluded, the unselected sibling and create remain.
+    assert (
+        _find_button_props(props, {"type": "label-suggestion-add", "label": "Projekt-2025"}) is None
+    )
+    assert (
+        _find_button_props(props, {"type": "label-suggestion-add", "label": "Projekt-2026"})
+        is not None
+    )
+    create_btn = _find_button_props(props, {"type": "label-suggestion-add", "label": "proj"})
+    assert create_btn is not None
+    assert create_btn["children"] == "Neu erstellen: „proj“"
+
+
+def test_render_label_suggestions_trims_query_and_handles_blank_and_none() -> None:
+    # Surrounding whitespace is trimmed in the create-new button.
+    props = _collect_props(render_label_suggestions("  Neu  ", ["Privat"], []))
+    create_btn = _find_button_props(props, {"type": "label-suggestion-add", "label": "Neu"})
+    assert create_btn is not None
+    assert create_btn["children"] == "Neu erstellen: „Neu“"
+
+    # Blank and None queries never render a create-new button.
+    for blank in (None, "", "   "):
+        blank_props = _collect_props(render_label_suggestions(blank, ["Privat"], []))
+        assert not _has_create_button(blank_props)
+
+    # None stores normalize safely to an empty list.
+    assert render_label_suggestions(None, None, None) == []
+
+    # An already-selected novel label suppresses the create-new button.
+    selected_props = _collect_props(render_label_suggestions("Neu", ["Privat"], ["Neu"]))
+    assert not _has_create_button(selected_props)
 
 
 def test_handle_label_mutation_ignores_zero_click_renders(monkeypatch: pytest.MonkeyPatch) -> None:
