@@ -1,4 +1,8 @@
-"""Tests for the draft label, datalist, and live suggestion Dash callbacks (issues #84, #137)."""
+"""Tests for the draft label, datalist, and live suggestion Dash callbacks.
+
+Covers issue #84 (draft labels and datalist), #137 (live suggestions), and
+#138 (suggestion add/prefill, Enter submit, and canonical casing wiring).
+"""
 
 import json
 from types import SimpleNamespace
@@ -160,6 +164,136 @@ def test_mutate_draft_labels_unrecognized_or_none_trigger_is_noop() -> None:
         assert mutate_draft_labels(trigger, "x", ["Privat"]) == (["Privat"], "x", "")
 
 
+def test_mutate_draft_labels_suggestion_add_attaches_canonical_and_clears_input() -> None:
+    current = ["Privat"]
+
+    labels, input_value, feedback = mutate_draft_labels(
+        {"type": "label-suggestion-add", "label": "projekt-2025"},
+        "proj",
+        current,
+        ["Projekt-2025"],
+    )
+
+    assert labels == ["Privat", "Projekt-2025"]
+    assert (input_value, feedback) == ("", "")
+    # The original list is never mutated.
+    assert current == ["Privat"]
+
+
+def test_mutate_draft_labels_suggestion_add_new_label_and_limit_error() -> None:
+    # The explicit create-new suggestion ('Neu erstellen: „…“') attaches the label.
+    labels, input_value, feedback = mutate_draft_labels(
+        {"type": "label-suggestion-add", "label": "Projekt-2026"},
+        "proj",
+        ["Privat"],
+        ["Projekt-2025"],
+    )
+    assert labels == ["Privat", "Projekt-2026"]
+    assert (input_value, feedback) == ("", "")
+
+    # At the 5-label limit the draft stays unchanged, the input is preserved,
+    # and the German limit error is surfaced.
+    at_limit = ["L1", "L2", "L3", "L4", "L5"]
+    labels, input_value, feedback = mutate_draft_labels(
+        {"type": "label-suggestion-add", "label": "Neu"},
+        "beibehalten",
+        at_limit,
+        [],
+    )
+    assert labels == at_limit
+    assert input_value == "beibehalten"
+    assert feedback == MAX_LABELS_PER_NOTE_ERROR
+
+
+def test_mutate_draft_labels_suggestion_add_malformed_label_is_noop() -> None:
+    for label in (None, 123):
+        assert mutate_draft_labels(
+            {"type": "label-suggestion-add", "label": label},
+            "x",
+            ["Privat"],
+            ["Projekt-2025"],
+        ) == (["Privat"], "x", "")
+
+
+def test_mutate_draft_labels_suggestion_prefill_copies_to_input_without_mutating_draft() -> None:
+    current = ["Privat"]
+
+    labels, input_value, feedback = mutate_draft_labels(
+        {"type": "label-suggestion-prefill", "label": "Projekt-2025"},
+        "Pro",
+        current,
+        ["Projekt-2025"],
+    )
+
+    assert labels == ["Privat"]
+    assert input_value == "Projekt-2025"
+    assert feedback == ""
+    # The draft-label store is never modified by a prefill click.
+    assert current == ["Privat"]
+
+
+def test_mutate_draft_labels_prefill_then_edit_and_enter_creates_similar_label() -> None:
+    # Step 1: prefill copies the template into the input, draft stays untouched.
+    labels, input_value, feedback = mutate_draft_labels(
+        {"type": "label-suggestion-prefill", "label": "Projekt-2025"},
+        "Pro",
+        ["Privat"],
+        ["Projekt-2025"],
+    )
+    assert labels == ["Privat"]
+    assert input_value == "Projekt-2025"
+    assert feedback == ""
+
+    # Step 2: the user edits the prefilled text and presses Enter.
+    labels, input_value, feedback = mutate_draft_labels(
+        "editor-label-input",
+        "Projekt-2026",
+        labels,
+        ["Projekt-2025"],
+    )
+    assert labels == ["Privat", "Projekt-2026"]
+    assert (input_value, feedback) == ("", "")
+
+
+def test_mutate_draft_labels_suggestion_prefill_malformed_or_blank_is_noop() -> None:
+    for label in (None, "   "):
+        assert mutate_draft_labels(
+            {"type": "label-suggestion-prefill", "label": label},
+            "x",
+            ["Privat"],
+            ["Projekt-2025"],
+        ) == (["Privat"], "x", "")
+
+
+def test_mutate_draft_labels_enter_submit_trims_and_reuses_canonical_casing() -> None:
+    assert mutate_draft_labels(
+        "editor-label-input",
+        "  projekt-2025  ",
+        [],
+        ["Projekt-2025"],
+    ) == (["Projekt-2025"], "", "")
+
+
+def test_mutate_draft_labels_manual_add_reuses_canonical_casing() -> None:
+    assert mutate_draft_labels(
+        "editor-add-label-btn",
+        "projekt-2025",
+        ["Privat"],
+        ["Projekt-2025"],
+    ) == (["Privat", "Projekt-2025"], "", "")
+
+
+def test_mutate_draft_labels_enter_submit_empty_returns_german_error() -> None:
+    labels, input_value, feedback = mutate_draft_labels(
+        "editor-label-input",
+        "   ",
+        ["Privat"],
+    )
+    assert labels == ["Privat"]
+    assert input_value == "   "
+    assert feedback == LABEL_NAME_EMPTY_ERROR
+
+
 def test_render_label_controls_returns_badges_and_filtered_datalist_options() -> None:
     chips, options = render_label_controls(["Arbeit"], ["Arbeit", "Privat", "arbeit", "Einkauf"])
 
@@ -200,15 +334,20 @@ def test_register_label_callbacks_wires_three_callbacks_including_suggestions() 
     }
     assert all(out.allow_duplicate is True for out in outputs)
 
-    input_ids = [str(inp["id"]) for inp in mutation_entry["inputs"]]
-    assert "editor-add-label-btn" in input_ids
-    assert any("remove-draft-label-btn" in item and "ALL" in item for item in input_ids)
+    input_pairs = {(str(inp["id"]), inp["property"]) for inp in mutation_entry["inputs"]}
+    assert ("editor-add-label-btn", "n_clicks") in input_pairs
+    assert ("editor-label-input", "n_submit") in input_pairs
+    assert any("label-suggestion-add" in key and "ALL" in key for key, _ in input_pairs)
+    assert any("label-suggestion-prefill" in key and "ALL" in key for key, _ in input_pairs)
+    assert any("remove-draft-label-btn" in key and "ALL" in key for key, _ in input_pairs)
 
     state_ids = [(str(inp["id"]), inp["property"]) for inp in mutation_entry["state"]]
     assert ("editor-label-input", "value") in state_ids
     assert ("draft-labels-store", "data") in state_ids
-    # The label input must be State only, never Input (focus-loss guard).
-    assert "editor-label-input" not in input_ids
+    assert ("available-labels-store", "data") in state_ids
+    # The label input value must be State only, never Input (focus-loss guard);
+    # only its n_submit counter is an Input (issue #138).
+    assert ("editor-label-input", "value") not in input_pairs
 
     mutation_spec = next(
         item for item in app._callback_list if "editor-add-label-btn" in str(item["inputs"])
@@ -349,7 +488,7 @@ def test_render_label_suggestions_trims_query_and_handles_blank_and_none() -> No
 def test_handle_label_mutation_ignores_zero_click_renders(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(callbacks_labels, "ctx", _ctx([], None))
     with pytest.raises(PreventUpdate):
-        _handle_label_mutation(0, None, "", ["Privat"])
+        _handle_label_mutation(0, None, None, None, None, "", ["Privat"])
 
     monkeypatch.setattr(
         callbacks_labels,
@@ -357,7 +496,7 @@ def test_handle_label_mutation_ignores_zero_click_renders(monkeypatch: pytest.Mo
         _ctx([{"prop_id": "editor-add-label-btn.n_clicks", "value": None}], None),
     )
     with pytest.raises(PreventUpdate):
-        _handle_label_mutation(None, None, "", None)
+        _handle_label_mutation(None, None, None, None, None, "", None)
 
     # add_clicks stays 1 from an earlier click, but the fresh trigger value is 0.
     monkeypatch.setattr(
@@ -366,7 +505,7 @@ def test_handle_label_mutation_ignores_zero_click_renders(monkeypatch: pytest.Mo
         _ctx([{"prop_id": "editor-add-label-btn.n_clicks", "value": 0}], "editor-add-label-btn"),
     )
     with pytest.raises(PreventUpdate):
-        _handle_label_mutation(1, None, "Arbeit", [])
+        _handle_label_mutation(1, None, None, None, None, "Arbeit", [])
 
     # bool click values are rejected (isinstance(True, int) is True).
     monkeypatch.setattr(
@@ -375,7 +514,28 @@ def test_handle_label_mutation_ignores_zero_click_renders(monkeypatch: pytest.Mo
         _ctx([{"prop_id": "editor-add-label-btn.n_clicks", "value": True}], "editor-add-label-btn"),
     )
     with pytest.raises(PreventUpdate):
-        _handle_label_mutation(1, None, "Arbeit", [])
+        _handle_label_mutation(1, None, None, None, None, "Arbeit", [])
+
+
+def test_handle_label_mutation_ignores_all_wildcard_rerender(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Dynamic suggestion re-renders (issue #137/#138) fire the mutation
+    # callback while the user types; none of the ALL wildcard entries
+    # carries a positive count, so the callback must not mutate anything.
+    monkeypatch.setattr(
+        callbacks_labels,
+        "ctx",
+        _ctx(
+            [
+                {"prop_id": "label-suggestion-add.n_clicks", "value": None},
+                {"prop_id": "label-suggestion-prefill.n_clicks", "value": 0},
+            ],
+            None,
+        ),
+    )
+    with pytest.raises(PreventUpdate):
+        _handle_label_mutation(None, None, [None], [0], None, "", [])
 
 
 def test_handle_label_mutation_processes_positive_click(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -385,6 +545,46 @@ def test_handle_label_mutation_processes_positive_click(monkeypatch: pytest.Monk
         _ctx([{"prop_id": "editor-add-label-btn.n_clicks", "value": 1}], "editor-add-label-btn"),
     )
 
-    result = _handle_label_mutation(1, None, " Arbeit ", ["Privat"])
+    result = _handle_label_mutation(1, None, None, None, None, " Arbeit ", ["Privat"])
 
     assert result == (["Privat", "Arbeit"], "", "")
+
+
+def test_handle_label_mutation_routes_enter_submit_and_suggestion_clicks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Enter submission (editor-label-input.n_submit) with canonical casing.
+    monkeypatch.setattr(
+        callbacks_labels,
+        "ctx",
+        _ctx([{"prop_id": "editor-label-input.n_submit", "value": 1}], "editor-label-input"),
+    )
+    assert _handle_label_mutation(
+        None, 1, None, None, None, "  projekt-2025  ", [], ["Projekt-2025"]
+    ) == (["Projekt-2025"], "", "")
+
+    # Suggestion add click attaches the clicked label.
+    monkeypatch.setattr(
+        callbacks_labels,
+        "ctx",
+        _ctx(
+            [{"prop_id": "label-suggestion-add.n_clicks", "value": 1}],
+            {"type": "label-suggestion-add", "label": "Projekt-2025"},
+        ),
+    )
+    assert _handle_label_mutation(
+        None, None, [0, 1], None, None, "proj", ["Privat"], ["Projekt-2025"]
+    ) == (["Privat", "Projekt-2025"], "", "")
+
+    # Template prefill click copies the label into the input.
+    monkeypatch.setattr(
+        callbacks_labels,
+        "ctx",
+        _ctx(
+            [{"prop_id": "label-suggestion-prefill.n_clicks", "value": 1}],
+            {"type": "label-suggestion-prefill", "label": "Projekt-2025"},
+        ),
+    )
+    assert _handle_label_mutation(
+        None, None, None, [1], None, "Pro", ["Privat"], ["Projekt-2025"]
+    ) == (["Privat"], "Projekt-2025", "")
