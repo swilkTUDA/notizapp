@@ -167,7 +167,7 @@ def test_build_editor_modal_color_and_label_controls() -> None:
     assert isinstance(color_input, dbc.RadioItems)
     assert color_input.value == DEFAULT_NOTE_COLOR == "default"
     assert color_input.options == color_options()
-    assert len(color_input.options) == 5
+    assert len(color_input.options) == 8
     assert color_input.inline is True
 
     datalist = _find_by_id(modal, "editor-label-datalist")
