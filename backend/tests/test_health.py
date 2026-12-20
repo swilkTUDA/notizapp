@@ -1,4 +1,5 @@
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,9 +37,13 @@ def _error_text(exc: BaseException) -> str:
     return "\n".join(parts)
 
 
-def test_sqlite_engine_hides_parameters() -> None:
-    unique_url = f"sqlite+pysqlite:///notizapp-{uuid.uuid4().hex}.db"
-    assert get_engine(unique_url).hide_parameters is True
+def test_sqlite_engine_hides_parameters(tmp_path: Path) -> None:
+    engine = get_engine(f"sqlite+pysqlite:///{tmp_path / 'notes.db'}")
+    try:
+        assert engine.hide_parameters is True
+    finally:
+        engine.dispose()
+        get_engine.cache_clear()
 
 
 def test_in_memory_sqlite_engine_hides_parameters() -> None:
@@ -56,27 +61,35 @@ def test_engine_for_postgres_url_hides_parameters(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(database, "create_engine", fake_create_engine)
     database_url = f"postgresql://notizapp:secret@127.0.0.1:5432/notizapp_{uuid.uuid4().hex}"
-    get_engine(database_url)
+    try:
+        get_engine(database_url)
+    finally:
+        # Drop the cached dummy engine so nothing leaks into later tests.
+        get_engine.cache_clear()
     assert captured["url"] == database_url
     assert captured["args"] == ()
     assert captured["hide_parameters"] is True
     assert captured["pool_pre_ping"] is True
 
 
-def test_database_error_omits_sql_parameter_values() -> None:
-    engine = get_engine(f"sqlite+pysqlite:///notizapp-{uuid.uuid4().hex}.db")
-    with engine.begin() as connection:
-        connection.execute(text(_DDL))
+def test_database_error_omits_sql_parameter_values(tmp_path: Path) -> None:
+    engine = get_engine(f"sqlite+pysqlite:///{tmp_path / 'notes.db'}")
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(_DDL))
 
-    with pytest.raises(IntegrityError) as excinfo, engine.begin() as connection:
-        connection.execute(text(_INSERT), {"id": 1, "body": SECRET_MARKER})
-        connection.execute(text(_INSERT), {"id": 2, "body": SECRET_MARKER})
+        with pytest.raises(IntegrityError) as excinfo, engine.begin() as connection:
+            connection.execute(text(_INSERT), {"id": 1, "body": SECRET_MARKER})
+            connection.execute(text(_INSERT), {"id": 2, "body": SECRET_MARKER})
 
-    assert SECRET_MARKER not in _error_text(excinfo.value)
+        assert SECRET_MARKER not in _error_text(excinfo.value)
+    finally:
+        engine.dispose()
+        get_engine.cache_clear()
 
 
-def test_sql_parameters_are_visible_without_the_engine_flag() -> None:
-    engine = create_engine(f"sqlite+pysqlite:///notizapp-{uuid.uuid4().hex}.db")
+def test_sql_parameters_are_visible_without_the_engine_flag(tmp_path: Path) -> None:
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'notes.db'}")
     try:
         with engine.begin() as connection:
             connection.execute(text(_DDL))
