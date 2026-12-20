@@ -13,6 +13,7 @@ The frontend talks to the backend exclusively over HTTP under `/api/v1/notes`. U
 2. **Whole-list checklist synchronization on note edit**: When `PATCH /api/v1/notes/{note_id}` includes `items`, the service synchronizes the ordered list atomically (updating matching item IDs belonging to that note, inserting items without an ID, deleting omitted items, and assigning contiguous positions `0..n-1`). Submitting an item ID belonging to another note returns `422`.
 3. **Immutable `note_type`**: A note's type (`"text"` or `"checklist"`) cannot change after creation; sending fields belonging to the opposite type returns `422`.
 4. **Defense-in-depth validation**: Pydantic schemas validate input shape, field lengths, whitespace trimming, and create-time invariants; `NoteService` validates merged state on updates so no update can leave a note without both title and content or with blank checklist items.
+5. **Input size limits**: `NoteCreate` and `NoteUpdate` enforce `MAX_NOTE_BODY_LENGTH = 50_000` characters on `body` and `MAX_CHECKLIST_ITEMS = 500` items on `items`; oversized payloads are rejected with `422`. `NoteResponse` carries no limits, so notes created before this constraint (or by other means) remain readable and deletable.
 
 ## Consequences
 - **Positive**: Single atomic HTTP request for saving an edited checklist (including reorders, additions, edits, and removals) while still enabling a single-call checkbox toggle on cards.

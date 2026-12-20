@@ -12,6 +12,8 @@ from notizapp_backend.models.label import Label
 from notizapp_backend.models.note import ChecklistItem, Note, NoteColor, NoteType
 from notizapp_backend.schemas.checklist import ChecklistItemInput
 from notizapp_backend.schemas.note import (
+    MAX_CHECKLIST_ITEMS,
+    MAX_NOTE_BODY_LENGTH,
     MAX_NOTE_TITLE_LENGTH,
     NoteCreate,
     NoteResponse,
@@ -441,3 +443,58 @@ def test_note_response_model_validate_orm_note_with_labels(db_session: Session) 
     dumped = response.model_dump()
     assert dumped["labels"] == ["Alpha", "beta"]
     assert all(isinstance(name, str) for name in dumped["labels"])
+
+
+def test_note_create_body_max_length() -> None:
+    exact = "a" * MAX_NOTE_BODY_LENGTH
+    assert NoteCreate(note_type=NoteType.TEXT, title="Titel", body=exact).body == exact
+
+    with pytest.raises(ValidationError):
+        NoteCreate(note_type=NoteType.TEXT, title="Titel", body="a" * (MAX_NOTE_BODY_LENGTH + 1))
+
+
+def test_note_create_items_max_count() -> None:
+    exact_items = [ChecklistItemInput(text="Punkt") for _ in range(MAX_CHECKLIST_ITEMS)]
+    assert (
+        len(NoteCreate(note_type=NoteType.CHECKLIST, title="Liste", items=exact_items).items)
+        == MAX_CHECKLIST_ITEMS
+    )
+
+    with pytest.raises(ValidationError):
+        NoteCreate(
+            note_type=NoteType.CHECKLIST,
+            title="Liste",
+            items=[ChecklistItemInput(text="Punkt") for _ in range(MAX_CHECKLIST_ITEMS + 1)],
+        )
+
+
+def test_note_update_body_max_length() -> None:
+    exact = "a" * MAX_NOTE_BODY_LENGTH
+    assert NoteUpdate(body=exact).body == exact
+
+    with pytest.raises(ValidationError):
+        NoteUpdate(body="a" * (MAX_NOTE_BODY_LENGTH + 1))
+
+
+def test_note_update_items_max_count() -> None:
+    exact_items = [ChecklistItemInput(text="Punkt") for _ in range(MAX_CHECKLIST_ITEMS)]
+    assert len(NoteUpdate(items=exact_items).items) == MAX_CHECKLIST_ITEMS
+
+    with pytest.raises(ValidationError):
+        NoteUpdate(items=[ChecklistItemInput(text="Punkt") for _ in range(MAX_CHECKLIST_ITEMS + 1)])
+
+
+def test_note_response_allows_oversized_body() -> None:
+    """NoteResponse carries no length limit so pre-existing large notes stay readable."""
+    now = datetime.now(UTC)
+    oversized = "a" * (MAX_NOTE_BODY_LENGTH + 1)
+    response = NoteResponse(
+        id=uuid4(),
+        note_type=NoteType.TEXT,
+        title="Legacy",
+        body=oversized,
+        items=[],
+        created_at=now,
+        updated_at=now,
+    )
+    assert response.body == oversized
