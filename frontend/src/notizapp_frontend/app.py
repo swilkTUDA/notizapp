@@ -11,6 +11,20 @@ from notizapp_frontend.callbacks import register_callbacks
 from notizapp_frontend.layout import build_layout
 from notizapp_frontend.version import app_version, git_revision
 
+_SECURITY_HEADERS: dict[str, str] = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
+
+
+def _apply_security_headers(response: Any) -> Any:
+    """Attach the browser hardening headers to a Flask response."""
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers[name] = value
+    return response
+
 
 def create_app(client: NotizappClient) -> Dash:
     """Build the Dash app wired to `client`."""
@@ -31,6 +45,8 @@ def create_app(client: NotizappClient) -> Dash:
             "version": app_version(),
             "revision": git_revision(),
         }
+
+    app.server.after_request(_apply_security_headers)
 
     return app
 
