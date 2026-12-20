@@ -11,6 +11,8 @@ from notizapp_backend.schemas.checklist import ChecklistItemInput, ChecklistItem
 from notizapp_backend.services.note_rules import NoteValidationError, normalize_label_names
 
 MAX_NOTE_TITLE_LENGTH = 200
+MAX_NOTE_BODY_LENGTH = 50_000
+MAX_CHECKLIST_ITEMS = 500
 
 
 def _validate_note_title(value: str) -> str:
@@ -19,6 +21,22 @@ def _validate_note_title(value: str) -> str:
     if len(trimmed) > MAX_NOTE_TITLE_LENGTH:
         raise ValueError(f"Note title must be at most {MAX_NOTE_TITLE_LENGTH} characters.")
     return trimmed
+
+
+def _validate_note_body(value: str | None) -> str | None:
+    """Enforce the maximum body length contract on note bodies."""
+    if value is not None and len(value) > MAX_NOTE_BODY_LENGTH:
+        raise ValueError(f"Note body must be at most {MAX_NOTE_BODY_LENGTH} characters.")
+    return value
+
+
+def _validate_checklist_item_count(
+    value: list[ChecklistItemInput],
+) -> list[ChecklistItemInput]:
+    """Enforce the maximum number of checklist items on a note."""
+    if len(value) > MAX_CHECKLIST_ITEMS:
+        raise ValueError(f"A note can have at most {MAX_CHECKLIST_ITEMS} checklist items.")
+    return value
 
 
 def _normalize_utc(value: datetime) -> datetime:
@@ -67,6 +85,16 @@ class NoteCreate(BaseModel):
     def validate_labels(cls, value: list[str]) -> list[str]:
         return _validate_label_names(value)
 
+    @field_validator("body")
+    @classmethod
+    def validate_body(cls, value: str | None) -> str | None:
+        return _validate_note_body(value)
+
+    @field_validator("items")
+    @classmethod
+    def validate_items(cls, value: list[ChecklistItemInput]) -> list[ChecklistItemInput]:
+        return _validate_checklist_item_count(value)
+
     @model_validator(mode="after")
     def validate_note_invariants(self) -> Self:
         if self.note_type is NoteType.TEXT:
@@ -105,6 +133,20 @@ class NoteUpdate(BaseModel):
         if value is None:
             return None
         return _validate_label_names(value)
+
+    @field_validator("body")
+    @classmethod
+    def validate_body(cls, value: str | None) -> str | None:
+        return _validate_note_body(value)
+
+    @field_validator("items")
+    @classmethod
+    def validate_items(
+        cls, value: list[ChecklistItemInput] | None
+    ) -> list[ChecklistItemInput] | None:
+        if value is None:
+            return None
+        return _validate_checklist_item_count(value)
 
 
 class NoteResponse(BaseModel):
