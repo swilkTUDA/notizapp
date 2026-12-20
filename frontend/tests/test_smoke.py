@@ -162,3 +162,50 @@ def test_health_route_and_wsgi_server() -> None:
     assert resp.status_code == 200
     assert resp.get_json() == {"status": "ok"}
     assert server is not None  # gunicorn entry point `notizapp_frontend.app:server`
+
+
+_EXPECTED_SECURITY_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
+
+
+@pytest.mark.parametrize("path", ["/", "/_dash-layout", "/health", "/version"])
+def test_security_headers_are_sent_on_pages_and_dash_routes(path: str) -> None:
+    """Every frontend route sends the four browser hardening headers."""
+    response = create_app(_make_fake_client()).server.test_client().get(path)
+
+    assert response.status_code == 200
+    for header, value in _EXPECTED_SECURITY_HEADERS.items():
+        assert response.headers[header] == value, f"{header} missing on {path}"
+
+
+def test_security_headers_are_sent_on_error_responses() -> None:
+    """Error and fallback responses are hardened too, so they cannot be framed.
+
+    Dash serves its SPA index (200) for unknown paths instead of a 404; the
+    hook covers that fallback and real error statuses (e.g. 405 below).
+    """
+    response = create_app(_make_fake_client()).server.test_client().get("/does-not-exist")
+
+    assert response.status_code in (200, 404)
+    for header, value in _EXPECTED_SECURITY_HEADERS.items():
+        assert response.headers[header] == value
+
+
+def test_security_headers_are_sent_on_non_get_requests() -> None:
+    """The hook covers non-GET verbs; POST to the GET-only /health yields 405."""
+    response = create_app(_make_fake_client()).server.test_client().post("/health")
+
+    assert response.status_code == 405
+    for header, value in _EXPECTED_SECURITY_HEADERS.items():
+        assert response.headers[header] == value
+
+
+def test_content_security_policy_has_no_additional_directives() -> None:
+    """Only `frame-ancestors`: Dash needs inline scripts and a CDN Bootstrap theme."""
+    response = create_app(_make_fake_client()).server.test_client().get("/")
+
+    assert response.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
