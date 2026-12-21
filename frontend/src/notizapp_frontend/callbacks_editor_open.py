@@ -21,18 +21,6 @@ NEW_CHECKLIST_TITLE = "Neue Checkliste"
 EDIT_TEXT_TITLE = "Textnotiz bearbeiten"
 EDIT_CHECKLIST_TITLE = "Checkliste bearbeiten"
 
-type EditorOpenState = tuple[
-    bool,
-    str,
-    dict[str, Any],
-    str,
-    str,
-    list[dict[str, Any]],
-    dict[str, str],
-    dict[str, str],
-    bool,
-    str,
-]
 
 type EditorMetaState = tuple[str, list[str], str, str]
 
