@@ -88,7 +88,7 @@ Deployment facts (manifests live in another repository):
 | Backend | Deployment `notizapp-backend`, port 8001; init container `migrate` runs `alembic upgrade head` |
 | Frontend | Deployment `notizapp-frontend`, Gunicorn, port 8050, Service port 80 |
 | Database | PostgreSQL 16 |
-| Local URL | http://notizapp.192.168.64.2.nip.io (HTTP only, no HTTPS) |
+| Addresses | http://notizapp.192.168.64.2.nip.io, and an HTTPS address for devices in the tailnet |
 
 - Argo CD applies the manifests from `swilkTUDA/argocd-apps` under `apps/notizapp`.
 - Green commits on `main` are built and rolled out by the software factory.
@@ -100,4 +100,5 @@ Deployment facts (manifests live in another repository):
 | Banner `Das Backend ist derzeit nicht erreichbar` | Backend down or URL wrong | Check `NOTIZAPP_BACKEND_URL` |
 | `/ready` answers 503 `database unavailable` | Database unreachable | Check `NOTIZAPP_DATABASE_URL` |
 | Notes disappear after a backend restart | In-memory SQLite default | Set `NOTIZAPP_DATABASE_URL` to PostgreSQL |
-| The `https://` address does not load | The app serves HTTP only | Use `http://notizapp.192.168.64.2.nip.io` |
+| `https://notizapp.192.168.64.2.nip.io` does not load | HTTPS exists only on the Tailscale address | Use `http://` or the Tailscale address |
+| A note is rejected when saving | A limit is exceeded, for example 50,000 characters or 500 entries | Split the note; all limits are in section 8 of `ARCHITECTURE.md` |

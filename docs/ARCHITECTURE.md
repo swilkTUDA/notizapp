@@ -1,46 +1,132 @@
-# Notizapp Architecture
+# Architecture: Notizapp (Brief arc42)
 
-Notizapp is a Google Keep–inspired notes application built with a strict separation between a Python/FastAPI backend and a pure-Python Plotly Dash frontend.
+## 1. Introduction & Goals
 
-## System Overview
+Notizapp is a notes app similar to Google Keep: text notes and checklists with labels and colors. The
+interface is in German.
+
+1. **Simple**: writing a note takes one dialog.
+2. **Clear boundary**: frontend and backend share nothing but the HTTP API.
+3. **Fast tests**: the suite runs without Docker, PostgreSQL or a browser.
+
+## 2. Architecture Constraints
+
+- Python only: no `package.json`, Node.js or React.
+- PostgreSQL 16 in the cluster, SQLite in memory for tests. Models and migrations must work on both.
+
+## 3. Context & Scope
 
 ```mermaid
 flowchart LR
-    Browser["Browser (HTML/CSS)"] --> Dash["Frontend: Plotly Dash + DBC (port 8050)"]
-    Dash -->|"HTTP/JSON via NotizappClient (httpx)"| API["Backend: FastAPI /api/v1 (port 8001)"]
-    API --> Service["Services (Domain Rules)"]
-    Service --> Repo["Repositories (SQLAlchemy 2.0)"]
-    Repo --> DB[("PostgreSQL 16 (Prod/Dev) / SQLite (Tests)")]
+    Browser["Browser"] --> Dash["Dash frontend :8050"]
+    Dash -->|"HTTP /api/v1"| API["FastAPI backend :8001"]
+    API --> DB[("PostgreSQL 16")]
 ```
 
-## Architectural Boundaries
+The app calls no outside service.
 
-1. **No JavaScript toolchain**: The UI is built exclusively with Python (`dash`, `dash-bootstrap-components`). No `package.json`, Node.js, React, or npm build step. The editor modal renders a pure-Python visual 8-color circular swatch picker (`render_color_picker()` in `notizapp_frontend/modals.py`), backed by `dcc.Store(id="editor-color-store")` and `html.Div(id="editor-color-picker")`, using the `notizapp_frontend.colors` palette helpers with accessible German ARIA labels and a `Farbe: <Name>` readout. The editor modal also renders live pure-Python label suggestions (`render_label_suggestions()` in `notizapp_frontend/callbacks_labels.py`) into `editor-label-suggestions`, with pattern-matching add (`label-suggestion-add`), template prefill (`label-suggestion-prefill`), and explicit German create-new (`Neu erstellen: „<query>“`) buttons backed by `editor-label-input`, `available-labels-store`, and `draft-labels-store`.
-2. **Strict HTTP frontend/backend boundary**: `frontend/` must never import `notizapp_backend`. All communication goes through `notizapp_frontend.api_client.NotizappClient` using `httpx`.
-3. **Layered backend (`api` → `services` → `repositories` → `models`)**:
-   - `api/v1/`: FastAPI routers, dependency injection, HTTP status mapping. Contains no SQL.
-   - `services/`: Business rules, validation invariants, ordering normalization, `updated_at` lifecycle, domain exceptions.
-   - `repositories/`: SQLAlchemy 2.0 queries and persistence operations only.
-   - `models/`: SQLAlchemy 2.0 declarative ORM models, all imported by `notizapp_backend/models/__init__.py` for Alembic autogenerate/discovery.
-   - `schemas/`: Pydantic v2 request/response DTOs.
+| Method and path | Purpose |
+| --- | --- |
+| `GET`, `POST /api/v1/notes` | List (with search and label filter) and create notes |
+| `GET`, `PATCH`, `DELETE /api/v1/notes/{id}` | Read, change and delete a note |
+| `PATCH /api/v1/notes/{id}/items/{item_id}` | Change one checklist entry |
+| `GET /api/v1/labels` | Labels in use |
+| `GET /health`, `GET /ready` | Probes; `/ready` checks the database |
 
-## Database & Testing Strategy
+## 4. Solution Strategy
 
-- **Production / local DB**: PostgreSQL 16 managed via Alembic migrations in `database/migrations/versions/`. Every migration must support both `upgrade` and `downgrade`.
-- **Migration history**: `0001_create_notes` (notes, checklist_items) → `0002_add_note_color_and_labels` (`notes.color` with 5-color `ck_notes_color`, labels, note_labels) → `0003_expand_note_colors` (widens `ck_notes_color` to all 8 `NoteColor` keys: default, yellow, green, blue, pink, orange, purple, teal). CHECK-constraint changes use `op.batch_alter_table('notes')` for SQLite/PostgreSQL parity; the `0003` downgrade remaps `orange`/`purple`/`teal` rows to `'default'` before restoring the 5-color constraint.
-- **Test DB**: Backend tests run without Docker or PostgreSQL via in-memory SQLite (`StaticPool`) fixtures in `backend/tests/conftest.py`.
-- **Dialect portability**: ORM models and migrations use SQLAlchemy portable types (`Uuid`, `String` + `CHECK` constraints instead of PostgreSQL `ENUM`, timezone-aware UTC timestamps) and pair database-level `ON DELETE CASCADE` with ORM-level `cascade="all, delete-orphan"`.
-- **Frontend tests**: Run with `pytest` using `httpx.MockTransport` or fake `NotizappClient` implementations — no live backend or browser required.
+- **Layered backend**: `api` → `services` → `repositories` → `models`. Routes contain no SQL.
+- **Frontend over HTTP only**: `frontend/` never imports `notizapp_backend`.
+- **Portable database types**: `Uuid`, and `String` with `CHECK` instead of PostgreSQL `ENUM`.
+- **Every schema change is a reversible Alembic migration.**
 
-## Configuration & Error Handling
+## 5. Building Block View
 
-- Configuration uses `pydantic-settings` with the `NOTIZAPP_` environment variable prefix (documented in `.env.example`).
-- Backend returns standard FastAPI JSON error responses (`404`, `422`).
-- `NotizappClient` translates network/HTTP failures into typed frontend exceptions (`BackendUnavailableError`, `ApiValidationError`, `NoteNotFoundError`) which Dash callbacks render as readable German UI messages.
+```mermaid
+flowchart TD
+    subgraph FE["frontend"]
+        Layout["layout.py, modals.py"] --> CB["callbacks*.py"]
+        CB --> Client["api_client.py"]
+    end
+    Client -->|"HTTP"| Api["api/v1"]
+    subgraph BE["backend"]
+        Api --> Service["services"]
+        Service --> Repo["repositories"]
+        Repo --> Models["models"]
+    end
+    Models --> DB[("database")]
+```
 
-## Specifications & ADRs
+| Building block | Path | Responsibility |
+| --- | --- | --- |
+| Layout and dialogs | `frontend/src/notizapp_frontend/layout.py`, `modals.py`, `components.py` | Page, note cards, editor |
+| Callbacks | `callbacks_list.py`, `callbacks_editor_*.py`, `callbacks_labels.py`, `callbacks_delete.py`, `callbacks_draft.py` | One file per task |
+| Colors | `colors.py` | The eight note colors and their German names |
+| API client | `api_client.py` | HTTP calls and typed errors |
+| Routes | `backend/src/notizapp_backend/api/v1/` | HTTP only |
+| Rules | `services/note_service.py`, `note_rules.py` | Validation, ordering, `updated_at` |
+| Persistence | `repositories/`, `models/` | Queries and tables |
 
-- [Spec 001: Text Notes and Checklists](specs/001-text-notes-and-checklists.md)
+| Migration | Content |
+| --- | --- |
+| `0001` | Notes and checklist entries |
+| `0002` | Color, labels, link between notes and labels |
+| `0003` | Eight colors instead of five; the downgrade maps the new ones to `default` |
+
+## 6. Runtime View
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant F as Frontend
+    participant B as Backend
+    participant D as Database
+    U->>F: fill the dialog, Speichern
+    F->>B: POST or PATCH /api/v1/notes
+    B->>B: check limits, normalize labels and order
+    B->>D: save
+    B-->>F: stored note
+    F->>B: reload notes and labels
+    F-->>U: updated cards
+```
+
+- Label suggestions appear while typing, from the labels already in use. An unknown text can be created as
+  a new label.
+- If the backend is down, a German banner says so. Rejected input is explained in the dialog.
+
+## 7. Deployment View
+
+One image from the root `Dockerfile` runs both parts. Argo CD applies `argocd-apps/apps/notizapp` in the
+namespace `apps`.
+
+| Workload | Port | Notes |
+| --- | --- | --- |
+| `notizapp-backend` | 8001 | Init container `migrate` runs `alembic upgrade head` |
+| `notizapp-frontend` | 8050, Service 80 | Gunicorn |
+| `notizapp-postgres` | 5432 | PostgreSQL 16 |
+
+The route sends `/api/v1` to the backend and everything else to the frontend. The factory builds each green
+commit on `main` and rolls it out. The repository is public, so CI runs on GitHub's own runners.
+
+## 8. Cross-cutting Concepts
+
+- **Limits**: title 200 characters, text 50,000, 500 checklist entries of 500 characters each, 5 labels of
+  50 characters. Larger input gets `422`.
+- **Private logs**: `hide_parameters=True` keeps note texts out of database error messages.
+- **Browser protection**: the frontend forbids embedding in other sites (`X-Frame-Options`,
+  `Content-Security-Policy`).
+- **Errors**: `NotizappClient` turns failures into `BackendUnavailableError`, `ApiValidationError` or
+  `NoteNotFoundError`.
+- **Settings**: environment variables with the prefix `NOTIZAPP_`.
+
+## 9. Architecture Decisions
+
 - [ADR-0001: Relational Notes and Checklist Data Model](adr/0001-relational-notes-and-checklist-model.md)
 - [ADR-0002: Notes REST API and Validation Contract](adr/0002-notes-rest-api-and-validation-contract.md)
 - [ADR-0003: Pure-Python Dash UI and HTTP Client Boundary](adr/0003-dash-pure-python-ui-and-http-boundary.md)
+- [Spec 001: Text Notes and Checklists](specs/001-text-notes-and-checklists.md)
+
+## 11. Risks & Technical Debt
+
+- No login: whoever reaches the app can read and change all notes.
+- Without `NOTIZAPP_DATABASE_URL` the backend silently uses SQLite in memory and loses data on restart.
